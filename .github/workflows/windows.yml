@@ -5,6 +5,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same branch cancels the qualification run it supersedes.
+concurrency:
+  group: qualify-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   qualify:
     runs-on: windows-latest
@@ -18,13 +22,12 @@ jobs:
       - name: Select Rust toolchain
         run: rustup toolchain install 1.97.1 --profile minimal --component clippy --component rustfmt
       - run: rustup override set 1.97.1
-      # Shared with the Release workflow (same shared-key). Only master pushes
-      # save, so branches and PRs cannot overwrite the release cache.
+      # Only main pushes save, so branches and PRs reuse but never overwrite it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           shared-key: windows-build
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       - run: npm run lint
       - run: npm run test:frontend
@@ -37,7 +40,10 @@ jobs:
       - run: cargo test --locked
         working-directory: src-tauri
       - run: npm audit --audit-level=moderate
-      - run: cargo install cargo-audit --locked --version 0.22.2
+      # Prebuilt binary: compiling cargo-audit from source took ~6 minutes.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: cargo-audit@0.22.2
       - run: cargo audit
         working-directory: src-tauri
       # Qualification builds are unsigned; only the Release workflow signs

@@ -80,8 +80,7 @@ Os atalhos podem ser reconfigurados em **Ajustes › Geral**, onde também dá p
 ### Publicar uma versão (atualização automática)
 
 1. Uma única vez: em *Settings › Secrets and variables › Actions* do repositório, crie `TAURI_SIGNING_PRIVATE_KEY` (conteúdo da chave privada do updater) e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. A chave pública correspondente está em `src-tauri/tauri.conf.json`.
-2. Suba a versão em `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` e no topo deste README.
-3. Abra um PR da branch de lançamento para a `master`. Quando o arquivo `src-tauri/tauri.conf.json` muda na `master`, o workflow **Release** cria a tag e publica os instaladores assinados automaticamente. O disparo manual e o disparo por tag também continuam disponíveis.
+2. Faça commit e push para a `main`. Todo push na `main` (exceto só `.md`/`docs/`) dispara o workflow **Release**, que publica o instalador assinado com a versão `MAJOR.MINOR.<número da execução>`. `MAJOR.MINOR` vêm de `src-tauri/tauri.conf.json`; mude-os só para marcar uma versão importante. O disparo manual também continua disponível.
 
 O workflow **Release** gera o instalador assinado e o `latest.json`; as instalações existentes encontram a versão nova sozinhas.
 

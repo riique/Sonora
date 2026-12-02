@@ -1,16 +1,17 @@
 name: Release
-# Publishes a signed Windows installer and latest.json to GitHub Releases.
-# Installed copies of Sonora check that file and update themselves.
+# Publishes a signed Windows installer and latest.json to GitHub Releases on
+# every push to main. Installed copies of Sonora check that file and update
+# themselves.
 #
-# Bump the version across manifests and merge it to master to publish. Tag
-# pushes and manual dispatch remain supported for exceptional cases.
+# Versioning is automatic: MAJOR.MINOR come from src-tauri/tauri.conf.json and
+# PATCH is this workflow's run number, so every release is newer than the last.
+# Bump MAJOR or MINOR in tauri.conf.json only for a notable release.
 on:
   push:
-    tags: ['v*']
-    # Publish an app update automatically when the version is merged into master.
-    branches: [master]
-    paths:
-      - 'src-tauri/tauri.conf.json'
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
 concurrency:
   group: sonora-release
@@ -30,14 +31,24 @@ jobs:
       - name: Select Rust toolchain
         run: rustup toolchain install 1.97.1 --profile minimal
       - run: rustup override set 1.97.1
-      # Reuses the compiled dependencies that "Windows qualification" saves on
-      # every master push, so a release only rebuilds the Sonora crate itself.
-      # Restore-only here: the release job never writes the shared cache.
+      # Release-profile build cache, kept apart from Windows qualification
+      # (which builds debug/test). Only the main release writes it, so each
+      # release recompiles just the Sonora crate.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-          shared-key: windows-build
-          save-if: false
+          shared-key: release-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Set release version
+        shell: pwsh
+        run: |
+          $path = 'src-tauri/tauri.conf.json'
+          $conf = Get-Content $path -Raw | ConvertFrom-Json
+          $parts = $conf.version.Split('.')
+          $version = "$($parts[0]).$($parts[1]).${{ github.run_number }}"
+          $conf.version = $version
+          $conf | ConvertTo-Json -Depth 32 | Set-Content -Encoding utf8 $path
+          Write-Host "Releasing Sonora $version"
       - run: npm ci
       - run: npm run lint
       - uses: tauri-apps/tauri-action@v0
@@ -46,6 +57,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          # Only the NSIS .exe: it is what users install and what the updater
+          # applies. Skipping the MSI saves a WiX build on every release.
+          args: --bundles nsis
           # tauri-action replaces __VERSION__ with the app version from tauri.conf.json.
           tagName: v__VERSION__
           releaseName: Sonora v__VERSION__
