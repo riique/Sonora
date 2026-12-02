@@ -1184,12 +1184,14 @@ pub(crate) fn finalize_product_result(
             .push(format!("strict_literals:{}", hits.len()));
         result.warnings.extend(hits);
     }
-    let raw_text = result
-        .whisper_text
-        .clone()
-        .or_else(|| result.deepgram_text.clone())
-        .or_else(|| result.gemini_text.clone())
-        .unwrap_or_else(|| result.final_text.clone());
+    let raw_text = crate::transcription::remove_known_transcription_artifacts(
+        &result
+            .whisper_text
+            .clone()
+            .or_else(|| result.deepgram_text.clone())
+            .or_else(|| result.gemini_text.clone())
+            .unwrap_or_else(|| result.final_text.clone()),
+    );
     let refined_candidate = crate::transcription::remove_known_transcription_artifacts(&text);
     let (guard_source, _) = crate::vocabulary::apply_strict_literals(&raw_text, &vocab);
     let refinement_guard =
