@@ -48,7 +48,7 @@ pub fn remove_known_transcription_artifacts(text: &str) -> String {
 
     cleaned = cleaned
         .lines()
-        .map(|line| strip_speaker_label(line.trim()).trim().to_string())
+        .map(|line| strip_false_starts(strip_speaker_label(line.trim()).trim()))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -81,6 +81,20 @@ fn strip_special_tokens(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Removes words the speaker cut off mid-way, which ElevenLabs Scribe writes
+/// with a trailing `--` even with `no_verbatim` (e.g. `Não de-- ou seja`).
+fn strip_false_starts(line: &str) -> String {
+    if !line.contains("--") {
+        return line.to_string();
+    }
+    line.split_whitespace()
+        .filter(|word| {
+            !(word.ends_with("--") && word.trim_end_matches('-').chars().any(char::is_alphanumeric))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 const SPEAKER_WORDS: &[&str] = &["speaker", "locutor", "falante", "orador"];
@@ -166,6 +180,19 @@ mod artifact_tests {
             remove_known_transcription_artifacts("Locutor 1: Teste.<|endoftext|>"),
             "Teste."
         );
+    }
+
+    #[test]
+    fn removes_cut_off_words() {
+        assert_eq!(
+            remove_known_transcription_artifacts(
+                "Não deve ser adicionado desenhos que não estão na prova. Não de-- ou seja, a prova deve ser igual."
+            ),
+            "Não deve ser adicionado desenhos que não estão na prova. Não ou seja, a prova deve ser igual."
+        );
+        assert_eq!(remove_known_transcription_artifacts("Eu qu-- quero isso"), "Eu quero isso");
+        let text = "Use a flag --verbose -- ou não.";
+        assert_eq!(remove_known_transcription_artifacts(text), text);
     }
 
     #[test]
