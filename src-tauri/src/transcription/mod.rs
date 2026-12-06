@@ -91,7 +91,11 @@ fn strip_false_starts(line: &str) -> String {
     }
     line.split_whitespace()
         .filter(|word| {
-            !(word.ends_with("--") && word.trim_end_matches('-').chars().any(char::is_alphanumeric))
+            !(word.ends_with("--")
+                && word
+                    .trim_end_matches('-')
+                    .chars()
+                    .any(char::is_alphanumeric))
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -190,7 +194,10 @@ mod artifact_tests {
             ),
             "Não deve ser adicionado desenhos que não estão na prova. Não ou seja, a prova deve ser igual."
         );
-        assert_eq!(remove_known_transcription_artifacts("Eu qu-- quero isso"), "Eu quero isso");
+        assert_eq!(
+            remove_known_transcription_artifacts("Eu qu-- quero isso"),
+            "Eu quero isso"
+        );
         let text = "Use a flag --verbose -- ou não.";
         assert_eq!(remove_known_transcription_artifacts(text), text);
     }

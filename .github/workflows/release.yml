@@ -54,9 +54,19 @@ jobs:
         working-directory: src-tauri
       - run: npm audit --audit-level=moderate
       # Prebuilt binary: compiling cargo-audit from source took ~6 minutes.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
-        with:
-          tool: cargo-audit@0.22.2
+      # Downloaded in pwsh because taiki-e/install-action needs bash, which
+      # fails to start on the Windows runner (partner-runner-images#169).
+      - name: Install cargo-audit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP cargo-audit
+          gh release download cargo-audit/v0.22.2 -R rustsec/rustsec -p 'cargo-audit-x86_64-pc-windows-msvc-v0.22.2.zip' -D $dir
+          Expand-Archive (Join-Path $dir '*.zip') -DestinationPath $dir
+          $exe = Get-ChildItem $dir -Recurse -Filter cargo-audit.exe | Select-Object -First 1
+          Copy-Item $exe.FullName (Join-Path $env:USERPROFILE '.cargo\bin\cargo-audit.exe')
+          cargo audit --version
       - run: cargo audit
         working-directory: src-tauri
       # Unsigned installer for reviewing branches and PRs. On main the release
