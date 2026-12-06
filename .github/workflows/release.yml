@@ -1,6 +1,9 @@
 name: CI
 # One workflow, one run per push:
-# - checks:  lint, tests, clippy, audits (every branch and PR).
+# - checks:  lint, tests, fmt, clippy (every branch and PR).
+# - audit:   npm audit + cargo audit. Advisories are published any day,
+#   unrelated to the code pushed, so on push/PR a finding is shown on the job
+#   without failing the run; the daily scheduled run fails (and notifies).
 # - release: on every push to main, publishes a signed Windows installer and
 #   latest.json to GitHub Releases. Installed copies of Sonora check that file
 #   and update themselves. Runs in parallel with checks to keep deploys fast.
@@ -14,16 +17,20 @@ on:
       - '**/*.md'
       - 'docs/**'
   pull_request:
+  schedule:
+    - cron: '0 11 * * *'
   workflow_dispatch:
 # A newer push to a branch cancels the run it supersedes. On main a running
-# release is never cancelled; only a still-pending one is replaced.
+# release is never cancelled; only a still-pending one is replaced. The daily
+# audit has its own group so it never holds up a push.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
 jobs:
   checks:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -52,23 +59,6 @@ jobs:
         working-directory: src-tauri
       - run: cargo test --locked
         working-directory: src-tauri
-      - run: npm audit --audit-level=moderate
-      # Prebuilt binary: compiling cargo-audit from source took ~6 minutes.
-      # Downloaded in pwsh because taiki-e/install-action needs bash, which
-      # fails to start on the Windows runner (partner-runner-images#169).
-      - name: Install cargo-audit
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP cargo-audit
-          gh release download cargo-audit/v0.22.2 -R rustsec/rustsec -p 'cargo-audit-x86_64-pc-windows-msvc-v0.22.2.zip' -D $dir
-          Expand-Archive (Join-Path $dir '*.zip') -DestinationPath $dir
-          $exe = Get-ChildItem $dir -Recurse -Filter cargo-audit.exe | Select-Object -First 1
-          Copy-Item $exe.FullName (Join-Path $env:USERPROFILE '.cargo\bin\cargo-audit.exe')
-          cargo audit --version
-      - run: cargo audit
-        working-directory: src-tauri
       # Unsigned installer for reviewing branches and PRs. On main the release
       # job of this same run builds and signs the installer instead.
       - run: npm run tauri build -- --config src-tauri/tauri.qualification.conf.json
@@ -92,8 +82,29 @@ jobs:
             src-tauri/target/release/bundle/SHA256SUMS.txt
           retention-days: 14
 
+  audit:
+    # Linux: only reads the lockfiles, and install-action works here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ github.event_name != 'schedule' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - run: npm audit --audit-level=moderate
+      # Prebuilt binary: compiling cargo-audit from source took ~6 minutes.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        if: success() || failure()
+        with:
+          tool: cargo-audit@0.22.2
+      # Runs even when npm audit failed, so both reports show up.
+      - run: cargo audit
+        if: success() || failure()
+        working-directory: src-tauri
+
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
