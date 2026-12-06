@@ -11,7 +11,8 @@
     "tauri": "tauri",
     "test:ui": "vitest run",
     "benchmark": "node scripts/benchmark.mjs",
-    "lint": "tsc --noEmit && node scripts/check-contracts.mjs"
+    "lint": "tsc --noEmit && node scripts/check-contracts.mjs",
+    "check": "node scripts/check.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
