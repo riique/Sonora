@@ -7,12 +7,23 @@ use std::{
     thread::JoinHandle,
 };
 pub const MAX_CAPTURE_SECONDS: u64 = 15 * 60;
+/// Receives every block after it reached the disk, on the spool's worker
+/// thread (never the audio callback).
+pub type Tee = Box<dyn FnMut(&[i16]) + Send>;
 pub struct CaptureSpool {
     sender: Option<SyncSender<Vec<i16>>>,
     worker: Option<JoinHandle<Result<PathBuf, String>>>,
 }
 impl CaptureSpool {
     pub fn start(directory: PathBuf, id: &str, rate: u32) -> Result<Self, String> {
+        Self::start_with_tee(directory, id, rate, None)
+    }
+    pub fn start_with_tee(
+        directory: PathBuf,
+        id: &str,
+        rate: u32,
+        mut tee: Option<Tee>,
+    ) -> Result<Self, String> {
         if !(8_000..=192_000).contains(&rate) {
             return Err("Taxa de captura não suportada".into());
         }
@@ -31,7 +42,7 @@ impl CaptureSpool {
             let mut bytes = 0u32;
             let mut synced = std::time::Instant::now();
             for samples in receiver {
-                let data: Vec<u8> = samples.into_iter().flat_map(i16::to_le_bytes).collect();
+                let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
                 bytes = bytes
                     .checked_add(data.len() as u32)
                     .ok_or("Áudio excede o limite")?;
@@ -47,6 +58,9 @@ impl CaptureSpool {
                 if synced.elapsed().as_secs() >= 1 {
                     file.sync_data().map_err(|e| e.to_string())?;
                     synced = std::time::Instant::now();
+                }
+                if let Some(tee) = tee.as_mut() {
+                    tee(&samples);
                 }
             }
             file.sync_all().map_err(|e| e.to_string())?;
@@ -133,6 +147,28 @@ mod tests {
         spool.push(&[-100]).unwrap();
         let file = spool.finish().unwrap();
         assert_eq!(read_pcm(&file).unwrap(), vec![1, -2, 300, -100]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn tee_sees_every_block_in_order() {
+        let directory =
+            std::env::temp_dir().join(format!("sonora-spool-tee-{}", std::process::id()));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let spool = CaptureSpool::start_with_tee(
+            directory.clone(),
+            "tee",
+            16000,
+            Some(Box::new(move |block| {
+                sink.lock().unwrap().extend_from_slice(block)
+            })),
+        )
+        .unwrap();
+        spool.push(&[5, 6]).unwrap();
+        spool.push(&[7]).unwrap();
+        let file = spool.finish().unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![5, 6, 7]);
+        assert_eq!(read_pcm(&file).unwrap(), vec![5, 6, 7]);
         fs::remove_dir_all(directory).unwrap();
     }
 }

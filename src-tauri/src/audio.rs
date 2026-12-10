@@ -206,8 +206,10 @@ pub fn start_capture(
     let directory = crate::audio_store::default_directory()
         .ok_or_else(|| AudioError::DeviceOpen("Armazenamento de recuperação indisponível".into()))?
         .join("recovery");
-    let open_spool =
-        |rate| crate::capture_spool::CaptureSpool::start(directory.clone(), session_id, rate);
+    let open_spool = |rate| {
+        let tee = begin_live_upload(state, rate);
+        crate::capture_spool::CaptureSpool::start_with_tee(directory.clone(), session_id, rate, tee)
+    };
 
     let (fresh_stream, health) = match crate::mic_ready::attach_ready_stream(
         state,
@@ -230,14 +232,8 @@ pub fn start_capture(
             drop(stale);
             let stream = open_input_stream(state, configured_device)?;
             *state.capture_rate.write() = stream.rate;
-            *state.capture_spool.lock() = Some(
-                crate::capture_spool::CaptureSpool::start(
-                    directory.clone(),
-                    session_id,
-                    stream.rate,
-                )
-                .map_err(AudioError::DeviceOpen)?,
-            );
+            *state.capture_spool.lock() =
+                Some(open_spool(stream.rate).map_err(AudioError::DeviceOpen)?);
             state.preroll.lock().clear();
             state
                 .capture_owner
@@ -271,6 +267,28 @@ pub fn start_capture(
     // transport opens only after audio has been admitted.
 
     Ok(health)
+}
+
+/// Starts uploading the new recording to ElevenLabs while it is spoken, when
+/// that is the active provider. Returns the tee that feeds the upload.
+fn begin_live_upload(state: &AppState, capture_rate: u32) -> Option<crate::capture_spool::Tee> {
+    // Never let a stale upload from an earlier recording survive.
+    let previous = state.live_upload.lock().take();
+    drop(previous);
+    let choice = state.transcription_pipelines.read().fast_accurate.clone();
+    if choice.provider != crate::pipeline_contract::TranscriptionProvider::ElevenLabs {
+        return None;
+    }
+    let api_key = state.next_elevenlabs_key()?;
+    let keyterms = crate::elevenlabs::build_keyterms(&state.vocabulary.read());
+    let (live, tee) = crate::elevenlabs::LiveUpload::start(crate::elevenlabs::LiveUploadRequest {
+        api_key,
+        model: choice.model_id().to_string(),
+        keyterms,
+        capture_rate,
+    })?;
+    *state.live_upload.lock() = Some(live);
+    Some(tee)
 }
 
 /// Builds (without starting) an input stream on the configured device, or the
@@ -447,8 +465,13 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
     // Detaching the spool ends the recording; a ready stream goes back to
     // filling the pre-roll.
     let spool = state.capture_spool.lock().take();
+    let mut live_upload = state.live_upload.lock().take();
     crate::mic_ready::release_after_capture(state);
     let mut captured_path = None;
+    if spool.is_none() {
+        // Without a spool the upload never saw this audio.
+        live_upload = None;
+    }
     let raw_samples = if let Some(spool) = spool {
         match spool.finish().and_then(|path| {
             let samples = crate::capture_spool::read_pcm(&path)?;
@@ -481,6 +504,10 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
         }
         log::info!("audio: locally skipped silent microphone capture");
         return None;
+    }
+    // Stopping is now final: let the upload finish while the WAV is built.
+    if let Some(live_upload) = live_upload.as_mut() {
+        live_upload.commit();
     }
 
     let raw_count = raw_samples.len();
@@ -574,13 +601,14 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
                 ..Default::default()
             },
         );
-        let transcription = crate::transcription::run_product_mode_with_duration(
+        let transcription = crate::transcription::run_product_mode_live(
             state,
             wav,
             "audio.wav",
             "audio/wav",
             "wav",
             Some(duration_ms),
+            live_upload,
         )
         .await;
         let audio_path = match audio_save.await {
@@ -680,61 +708,136 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
 
 /// Polyphase windowed-sinc resampling with low-pass filtering before decimation.
 pub(crate) fn resample(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
-    if from_rate == 0 || to_rate == 0 {
-        return Vec::new();
-    }
-    if from_rate == to_rate || input.is_empty() {
-        return input.to_vec();
-    }
-    let cutoff = (to_rate as f64 / from_rate as f64).min(1.0) * 0.90;
-    let radius = (24.0 / cutoff).ceil() as isize;
-    // Cache trigonometry once per phase. 48k -> 16k needs only one phase.
-    let gcd = |mut a: u32, mut b: u32| {
-        while b != 0 {
-            let r = a % b;
-            a = b;
-            b = r;
-        }
-        a
-    };
-    let phases = (to_rate / gcd(from_rate, to_rate)).min(1024) as usize;
-    let kernels: Vec<Vec<f64>> = (0..phases)
-        .map(|phase| {
-            let fraction = phase as f64 / phases as f64;
-            (-radius..=radius)
-                .map(|offset| {
-                    let distance = offset as f64 - fraction;
-                    let x = std::f64::consts::PI * cutoff * distance;
-                    let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
-                    let window =
-                        0.5 + 0.5 * (std::f64::consts::PI * distance / (radius as f64 + 1.0)).cos();
-                    cutoff * sinc * window
-                })
-                .collect()
-        })
-        .collect();
-    let out_len = (input.len() as u64 * to_rate as u64).div_ceil(from_rate as u64) as usize;
-    let mut output = Vec::with_capacity(out_len);
-    for index in 0..out_len {
-        let numerator = index as u64 * from_rate as u64;
-        let center = (numerator / to_rate as u64) as isize;
-        let phase = ((numerator % to_rate as u64) * phases as u64 / to_rate as u64) as usize;
-        let mut sum = 0.0;
-        let mut weight_sum = 0.0;
-        for (tap, &weight) in kernels[phase].iter().enumerate() {
-            let source = center + tap as isize - radius;
-            if source >= 0 && (source as usize) < input.len() {
-                sum += f64::from(input[source as usize]) * weight;
-                weight_sum += weight;
-            }
-        }
-        output.push(
-            (sum / weight_sum.max(1e-9))
-                .round()
-                .clamp(-32768.0, 32767.0) as i16,
-        );
-    }
+    let mut resampler = Resampler::new(from_rate, to_rate);
+    let mut output = resampler.push(input);
+    output.extend(resampler.finish());
     output
+}
+
+/// Incremental form of [`resample`]: blocks pushed as they are captured yield
+/// exactly the samples the one-shot call would produce for the whole input.
+pub(crate) struct Resampler {
+    from_rate: u64,
+    to_rate: u64,
+    radius: isize,
+    phases: u64,
+    kernels: Vec<Vec<f64>>,
+    /// Input still needed by future outputs; `buffer[0]` is input `offset`.
+    buffer: Vec<i16>,
+    offset: usize,
+    next_output: usize,
+}
+
+impl Resampler {
+    pub(crate) fn new(from_rate: u32, to_rate: u32) -> Self {
+        let mut resampler = Self {
+            from_rate: u64::from(from_rate),
+            to_rate: u64::from(to_rate),
+            radius: 0,
+            phases: 1,
+            kernels: Vec::new(),
+            buffer: Vec::new(),
+            offset: 0,
+            next_output: 0,
+        };
+        if from_rate == 0 || to_rate == 0 || from_rate == to_rate {
+            return resampler;
+        }
+        let cutoff = (to_rate as f64 / from_rate as f64).min(1.0) * 0.90;
+        let radius = (24.0 / cutoff).ceil() as isize;
+        // Cache trigonometry once per phase. 48k -> 16k needs only one phase.
+        let gcd = |mut a: u32, mut b: u32| {
+            while b != 0 {
+                let r = a % b;
+                a = b;
+                b = r;
+            }
+            a
+        };
+        let phases = (to_rate / gcd(from_rate, to_rate)).min(1024) as usize;
+        resampler.radius = radius;
+        resampler.phases = phases as u64;
+        resampler.kernels = (0..phases)
+            .map(|phase| {
+                let fraction = phase as f64 / phases as f64;
+                (-radius..=radius)
+                    .map(|offset| {
+                        let distance = offset as f64 - fraction;
+                        let x = std::f64::consts::PI * cutoff * distance;
+                        let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                        let window = 0.5
+                            + 0.5 * (std::f64::consts::PI * distance / (radius as f64 + 1.0)).cos();
+                        cutoff * sinc * window
+                    })
+                    .collect()
+            })
+            .collect();
+        resampler
+    }
+
+    fn passthrough(&self) -> bool {
+        self.kernels.is_empty()
+    }
+
+    /// Adds captured samples and returns every output sample whose filter
+    /// window is now fully known.
+    pub(crate) fn push(&mut self, input: &[i16]) -> Vec<i16> {
+        if self.from_rate == 0 || self.to_rate == 0 {
+            return Vec::new();
+        }
+        if self.passthrough() {
+            return input.to_vec();
+        }
+        self.buffer.extend_from_slice(input);
+        let known = self.offset + self.buffer.len();
+        self.drain(|center, radius| (center + radius) < known as isize, known)
+    }
+
+    /// Ends the input and returns the remaining output samples.
+    pub(crate) fn finish(&mut self) -> Vec<i16> {
+        if self.passthrough() {
+            return Vec::new();
+        }
+        let total = self.offset + self.buffer.len();
+        self.drain(|_, _| true, total)
+    }
+
+    fn drain(&mut self, ready: impl Fn(isize, isize) -> bool, total: usize) -> Vec<i16> {
+        let out_len = (total as u64 * self.to_rate).div_ceil(self.from_rate) as usize;
+        let mut output = Vec::new();
+        while self.next_output < out_len {
+            let numerator = self.next_output as u64 * self.from_rate;
+            let center = (numerator / self.to_rate) as isize;
+            if !ready(center, self.radius) {
+                break;
+            }
+            let phase = ((numerator % self.to_rate) * self.phases / self.to_rate) as usize;
+            let mut sum = 0.0;
+            let mut weight_sum = 0.0;
+            for (tap, &weight) in self.kernels[phase].iter().enumerate() {
+                let source = center + tap as isize - self.radius;
+                if source >= 0 && (source as usize) < total {
+                    sum += f64::from(self.buffer[source as usize - self.offset]) * weight;
+                    weight_sum += weight;
+                }
+            }
+            output.push(
+                (sum / weight_sum.max(1e-9))
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i16,
+            );
+            self.next_output += 1;
+        }
+        // Keep only the input the next output's window can still reach.
+        let next_center = (self.next_output as u64 * self.from_rate / self.to_rate) as isize;
+        let keep_from = (next_center - self.radius).max(0) as usize;
+        if keep_from > self.offset {
+            let drop = (keep_from - self.offset).min(self.buffer.len());
+            self.buffer.drain(..drop);
+            self.offset += drop;
+        }
+        output
+    }
 }
 
 /// Voice command: the transcript is an instruction. Rewrites the captured
@@ -1129,9 +1232,10 @@ fn paste_into_focused_field(
         Enigo, Key, Keyboard, Settings,
     };
 
-    // Give the target window time to (re)claim focus and the clipboard write
-    // time to propagate before we inject the paste keystroke.
-    std::thread::sleep(std::time::Duration::from_millis(150));
+    // The clipboard write above is synchronous, and the gadget never takes
+    // focus, so only a brief settle is needed before the keystroke. Each
+    // millisecond here is added to every dictation.
+    std::thread::sleep(std::time::Duration::from_millis(40));
 
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| format!("failed to init input simulator: {}", e))?;
@@ -1326,6 +1430,9 @@ pub fn cancel_capture(state: &Arc<AppState>) {
     // Dropping the spool flushes and closes its file before it is marked.
     let spool = state.capture_spool.lock().take();
     drop(spool);
+    // Dropping the upload before its body ends means nothing is transcribed.
+    let live_upload = state.live_upload.lock().take();
+    drop(live_upload);
     crate::mic_ready::release_after_capture(state);
     state.clear_audio_buffer();
     if let Some(session) = state.recording_session.lock().take() {
@@ -1588,5 +1695,107 @@ mod signal_tests {
         assert!(result.iter().all(|s| *s == 100));
         eprintln!("resample 60s 48k->16k: {} ms", start.elapsed().as_millis());
         assert!(start.elapsed().as_secs() < 30);
+    }
+
+    /// The pre-streaming one-shot implementation, kept as the reference the
+    /// incremental resampler must match sample for sample.
+    fn reference_resample(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
+        if from_rate == 0 || to_rate == 0 {
+            return Vec::new();
+        }
+        if from_rate == to_rate || input.is_empty() {
+            return input.to_vec();
+        }
+        let cutoff = (to_rate as f64 / from_rate as f64).min(1.0) * 0.90;
+        let radius = (24.0 / cutoff).ceil() as isize;
+        let gcd = |mut a: u32, mut b: u32| {
+            while b != 0 {
+                let r = a % b;
+                a = b;
+                b = r;
+            }
+            a
+        };
+        let phases = (to_rate / gcd(from_rate, to_rate)).min(1024) as usize;
+        let kernels: Vec<Vec<f64>> = (0..phases)
+            .map(|phase| {
+                let fraction = phase as f64 / phases as f64;
+                (-radius..=radius)
+                    .map(|offset| {
+                        let distance = offset as f64 - fraction;
+                        let x = std::f64::consts::PI * cutoff * distance;
+                        let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                        let window = 0.5
+                            + 0.5 * (std::f64::consts::PI * distance / (radius as f64 + 1.0)).cos();
+                        cutoff * sinc * window
+                    })
+                    .collect()
+            })
+            .collect();
+        let out_len = (input.len() as u64 * to_rate as u64).div_ceil(from_rate as u64) as usize;
+        let mut output = Vec::with_capacity(out_len);
+        for index in 0..out_len {
+            let numerator = index as u64 * from_rate as u64;
+            let center = (numerator / to_rate as u64) as isize;
+            let phase = ((numerator % to_rate as u64) * phases as u64 / to_rate as u64) as usize;
+            let mut sum = 0.0;
+            let mut weight_sum = 0.0;
+            for (tap, &weight) in kernels[phase].iter().enumerate() {
+                let source = center + tap as isize - radius;
+                if source >= 0 && (source as usize) < input.len() {
+                    sum += f64::from(input[source as usize]) * weight;
+                    weight_sum += weight;
+                }
+            }
+            output.push(
+                (sum / weight_sum.max(1e-9))
+                    .round()
+                    .clamp(-32768.0, 32767.0) as i16,
+            );
+        }
+        output
+    }
+
+    #[test]
+    fn incremental_resampling_matches_one_shot_for_any_block_split() {
+        let mut seed = 0x2545_f491_u32;
+        let mut noise = |len: usize| {
+            (0..len)
+                .map(|i| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    ((seed % 20000) as i32 - 10000 + ((i as f64 * 0.05).sin() * 8000.0) as i32)
+                        as i16
+                })
+                .collect::<Vec<_>>()
+        };
+        for (from, len) in [
+            (48000, 48_123),
+            (44100, 30_001),
+            (16000, 999),
+            (96000, 500),
+            (48000, 7),
+        ] {
+            let input = noise(len);
+            let expected = reference_resample(&input, from, 16000);
+            assert_eq!(
+                resample(&input, from, 16000),
+                expected,
+                "one-shot {from} Hz"
+            );
+            for block in [1usize, 37, 480, 4096] {
+                let mut resampler = Resampler::new(from, 16000);
+                let mut streamed = Vec::new();
+                for chunk in input.chunks(block) {
+                    streamed.extend(resampler.push(chunk));
+                }
+                streamed.extend(resampler.finish());
+                assert_eq!(streamed, expected, "{from} Hz in blocks of {block}");
+                assert!(resampler.buffer.len() < 1024, "buffer must stay bounded");
+            }
+        }
+        assert!(resample(&[], 48000, 16000).is_empty());
+        assert!(resample(&[1, 2], 0, 16000).is_empty());
     }
 }

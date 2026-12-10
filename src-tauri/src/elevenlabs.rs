@@ -10,8 +10,8 @@ use serde::Deserialize;
 use std::{
     collections::HashSet,
     sync::{
-        atomic::{AtomicBool, Ordering},
-        OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -257,9 +257,20 @@ fn build_form(
         .file_name(file_name)
         .mime_str(mime)
         .map_err(|error| format!("ElevenLabs: MIME inválido: {error}"))?;
+    let form = dictation_form(request.model, part, pcm, keyterms);
+    Ok((form, payload.len() as u64, pcm))
+}
+
+/// The dictation request shared by the one-shot and the live upload.
+fn dictation_form(
+    model: &str,
+    file: multipart::Part,
+    pcm: bool,
+    keyterms: &[String],
+) -> multipart::Form {
     let mut form = multipart::Form::new()
-        .text("model_id", request.model.to_string())
-        .part("file", part)
+        .text("model_id", model.to_string())
+        .part("file", file)
         .text("tag_audio_events", "false")
         .text("timestamps_granularity", "none")
         .text("diarize", "false")
@@ -267,13 +278,263 @@ fn build_form(
     if pcm {
         form = form.text("file_format", "pcm_s16le_16");
     }
-    if request.model == MODEL_SCRIBE_V3 {
+    if model == MODEL_SCRIBE_V3 {
         form = form.text("numbers_format", "digits");
     }
     for term in keyterms {
         form = form.text("keyterms", term.clone());
     }
-    Ok((form, payload.len() as u64, pcm))
+    form
+}
+
+/// Set when ElevenLabs refuses a streamed (chunked) upload, so the rest of the
+/// session uploads each recording after it ends instead.
+static LIVE_UPLOAD_REFUSED: AtomicBool = AtomicBool::new(false);
+
+pub struct LiveUploadRequest {
+    pub api_key: String,
+    pub model: String,
+    pub keyterms: Vec<String>,
+    /// Sample rate of the mono blocks the capture tee delivers.
+    pub capture_rate: u32,
+}
+
+/// A dictation uploaded while it is still being spoken.
+///
+/// The request opens when recording starts and its body is fed with 16 kHz
+/// PCM as the microphone captures it, so stopping only has to send the last
+/// few milliseconds before ElevenLabs transcribes. The body completes only
+/// after [`LiveUpload::commit`]; a recording that is cancelled or silent drops
+/// the connection mid-body, and ElevenLabs never sees a complete request.
+pub struct LiveUpload {
+    commit: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Never sent: dropping it tells the body, which hyper polls on its own
+    /// connection task, to fail instead of completing.
+    _alive: tokio::sync::oneshot::Sender<()>,
+    task: Option<tauri::async_runtime::JoinHandle<Result<ElevenLabsTranscribeResult, String>>>,
+    committed_at: Option<Instant>,
+}
+
+impl LiveUpload {
+    /// Opens the request and returns the tee that feeds it captured blocks,
+    /// or `None` when live upload is unavailable this session.
+    pub fn start(request: LiveUploadRequest) -> Option<(Self, crate::capture_spool::Tee)> {
+        Self::start_with_base_url(request, DEFAULT_BASE_URL.to_string())
+    }
+
+    fn start_with_base_url(
+        request: LiveUploadRequest,
+        base_url: String,
+    ) -> Option<(Self, crate::capture_spool::Tee)> {
+        if LIVE_UPLOAD_REFUSED.load(Ordering::Relaxed) || request.api_key.trim().is_empty() {
+            return None;
+        }
+        let (block_tx, block_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
+        let (commit_tx, commit_rx) = tokio::sync::oneshot::channel();
+        let (alive_tx, alive_rx) = tokio::sync::oneshot::channel();
+        let task = tauri::async_runtime::spawn(run_live_upload(
+            request,
+            base_url,
+            LiveSignals {
+                blocks: block_rx,
+                commit: commit_rx,
+                alive: alive_rx,
+            },
+        ));
+        let tee: crate::capture_spool::Tee = Box::new(move |block: &[i16]| {
+            let _ = block_tx.send(block.to_vec());
+        });
+        Some((
+            Self {
+                commit: Some(commit_tx),
+                _alive: alive_tx,
+                task: Some(task),
+                committed_at: None,
+            },
+            tee,
+        ))
+    }
+
+    /// Lets the body finish once the capture tee has closed. Call it as soon as
+    /// the recording is known to be worth transcribing.
+    pub fn commit(&mut self) {
+        if let Some(commit) = self.commit.take() {
+            let _ = commit.send(());
+            self.committed_at = Some(Instant::now());
+        }
+    }
+
+    /// Commits (if not yet) and waits up to `timeout` for the transcript.
+    /// `request_ms` counts from the commit, the moment the user stopped.
+    pub async fn finish(mut self, timeout: Duration) -> Result<ElevenLabsTranscribeResult, String> {
+        self.commit();
+        let committed_at = self.committed_at.unwrap_or_else(Instant::now);
+        let Some(mut task) = self.task.take() else {
+            return Err("ElevenLabs: envio ao vivo indisponível".into());
+        };
+        let result = match tokio::time::timeout(timeout, &mut task).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => Err(format!("ElevenLabs: envio ao vivo interrompido: {error}")),
+            Err(_) => {
+                task.abort();
+                Err(format!(
+                    "ElevenLabs: timeout após {} segundos.",
+                    timeout.as_secs()
+                ))
+            }
+        };
+        result.map(|mut out| {
+            out.request_ms = committed_at.elapsed().as_millis() as u64;
+            log::info!(
+                "elevenlabs: live upload answered {} ms after stop ({} bytes streamed)",
+                out.request_ms,
+                out.bytes_sent
+            );
+            out
+        })
+    }
+}
+
+impl Drop for LiveUpload {
+    fn drop(&mut self) {
+        // Aborting drops the connection before the body ends, so a discarded
+        // recording is never transcribed.
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Body of a live upload: resampled PCM as blocks arrive, then the tail once
+/// the tee has closed and the recording was committed.
+struct LiveSignals {
+    blocks: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
+    commit: tokio::sync::oneshot::Receiver<()>,
+    alive: tokio::sync::oneshot::Receiver<()>,
+}
+
+struct LiveBody {
+    blocks: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
+    commit: Option<tokio::sync::oneshot::Receiver<()>>,
+    alive: tokio::sync::oneshot::Receiver<()>,
+    resampler: crate::audio::Resampler,
+    bytes_sent: Arc<AtomicU64>,
+    done: bool,
+}
+
+impl LiveBody {
+    async fn next_chunk(&mut self) -> Option<Result<Vec<u8>, std::io::Error>> {
+        while !self.done {
+            let block = tokio::select! {
+                biased;
+                _ = &mut self.alive => None,
+                block = self.blocks.recv() => Some(block),
+            };
+            let samples = match block {
+                None => return self.discard(),
+                Some(Some(block)) => self.resampler.push(&block),
+                Some(None) => {
+                    self.done = true;
+                    let committed = match self.commit.take() {
+                        Some(commit) => tokio::select! {
+                            biased;
+                            _ = &mut self.alive => false,
+                            result = commit => result.is_ok(),
+                        },
+                        None => false,
+                    };
+                    if !committed {
+                        return self.discard();
+                    }
+                    self.resampler.finish()
+                }
+            };
+            if samples.is_empty() {
+                continue;
+            }
+            let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            self.bytes_sent
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            return Some(Ok(bytes));
+        }
+        None
+    }
+
+    /// Fails the body so the request is aborted without its final chunk.
+    fn discard(&mut self) -> Option<Result<Vec<u8>, std::io::Error>> {
+        self.done = true;
+        Some(Err(std::io::Error::other("gravação descartada")))
+    }
+}
+
+async fn run_live_upload(
+    request: LiveUploadRequest,
+    base_url: String,
+    signals: LiveSignals,
+) -> Result<ElevenLabsTranscribeResult, String> {
+    let keyterms = if KEYTERMS_REJECTED.load(Ordering::Relaxed) {
+        Vec::new()
+    } else {
+        request.keyterms
+    };
+    let bytes_sent = Arc::new(AtomicU64::new(0));
+    let body = LiveBody {
+        blocks: signals.blocks,
+        commit: Some(signals.commit),
+        alive: signals.alive,
+        resampler: crate::audio::Resampler::new(
+            request.capture_rate,
+            crate::audio::TARGET_SAMPLE_RATE,
+        ),
+        bytes_sent: bytes_sent.clone(),
+        done: false,
+    };
+    let stream = futures_util::stream::unfold(body, |mut body| async move {
+        body.next_chunk().await.map(|chunk| (chunk, body))
+    });
+    let part = multipart::Part::stream(reqwest::Body::wrap_stream(stream))
+        .file_name("audio.pcm")
+        .mime_str("application/octet-stream")
+        .map_err(|error| format!("ElevenLabs: MIME inválido: {error}"))?;
+    let form = dictation_form(&request.model, part, true, &keyterms);
+    let url = format!("{}/v1/speech-to-text", base_url.trim_end_matches('/'));
+    let response = http_client()?
+        .post(&url)
+        .header("xi-api-key", request.api_key.trim())
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("ElevenLabs: falha de rede no envio ao vivo: {e}"))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("ElevenLabs: falha ao ler a resposta: {e}"))?;
+    if !status.is_success() {
+        let code = status.as_u16();
+        if matches!(code, 400 | 411 | 413 | 422) {
+            if body.to_ascii_lowercase().contains("keyterm") {
+                KEYTERMS_REJECTED.store(true, Ordering::Relaxed);
+            } else {
+                LIVE_UPLOAD_REFUSED.store(true, Ordering::Relaxed);
+                log::warn!("elevenlabs: live upload refused ({code}); uploading after recording from now on");
+            }
+        }
+        return Err(format_http_error(code, &body));
+    }
+    let parsed: SpeechToTextResponse =
+        serde_json::from_str(&body).map_err(|e| format!("ElevenLabs: resposta inválida: {e}"))?;
+    Ok(ElevenLabsTranscribeResult {
+        text: parsed.text.trim().to_string(),
+        model: request.model,
+        language_code: parsed.language_code,
+        audio_duration_secs: parsed.audio_duration_secs,
+        transcription_id: parsed.transcription_id,
+        request_ms: 0,
+        bytes_sent: bytes_sent.load(Ordering::Relaxed),
+        sent_pcm: true,
+        keyterms_sent: keyterms.len(),
+    })
 }
 
 async fn send(
@@ -351,6 +612,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    /// Serializes tests that read or flip the process-wide keyterm flag.
+    static KEYTERMS_FLAG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn term(canonical: &str, strict: bool, enabled: bool) -> VocabularyTerm {
         VocabularyTerm {
@@ -445,6 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn sends_pcm_with_dictation_defaults_and_retries_without_rejected_keyterms() {
+        let _flag = KEYTERMS_FLAG.lock().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let bodies = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
@@ -516,6 +781,152 @@ mod tests {
         assert!(field(&bodies[1].1, "keyterms").is_empty());
         assert!(KEYTERMS_REJECTED.load(Ordering::Relaxed));
         KEYTERMS_REJECTED.store(false, Ordering::Relaxed);
+    }
+
+    /// Reads a chunked request; `None` when the client hung up before the
+    /// terminating zero-length chunk (an incomplete body).
+    async fn read_chunked_request(stream: &mut tokio::net::TcpStream) -> (String, Option<Vec<u8>>) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 8192];
+        let header_end = loop {
+            let n = stream.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "EOF before headers");
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut raw = buf[header_end..].to_vec();
+        let mut body = Vec::new();
+        loop {
+            // Parse every complete chunk available so far.
+            while let Some(line_end) = raw.windows(2).position(|w| w == b"\r\n") {
+                let size =
+                    usize::from_str_radix(std::str::from_utf8(&raw[..line_end]).unwrap(), 16)
+                        .unwrap();
+                if raw.len() < line_end + 2 + size + 2 {
+                    break;
+                }
+                if size == 0 {
+                    return (headers, Some(body));
+                }
+                body.extend_from_slice(&raw[line_end + 2..line_end + 2 + size]);
+                raw.drain(..line_end + 2 + size + 2);
+            }
+            match stream.read(&mut tmp).await {
+                Ok(n) if n > 0 => raw.extend_from_slice(&tmp[..n]),
+                _ => return (headers, None),
+            }
+        }
+    }
+
+    fn live_request(capture_rate: u32) -> LiveUploadRequest {
+        LiveUploadRequest {
+            api_key: "el-key".into(),
+            model: MODEL_SCRIBE_V3.into(),
+            keyterms: vec!["Sonora".into()],
+            capture_rate,
+        }
+    }
+
+    #[tokio::test]
+    async fn live_upload_streams_resampled_pcm_and_finishes_on_commit() {
+        let _flag = KEYTERMS_FLAG.lock().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (headers, body) = read_chunked_request(&mut stream).await;
+            respond(
+                &mut stream,
+                "200 OK",
+                r#"{"language_code":"por","text":" Ao vivo. ","audio_duration_secs":0.5,"transcription_id":"tr-live"}"#,
+            )
+            .await;
+            (headers, body.expect("committed body is complete"))
+        });
+
+        let (live, mut tee) =
+            LiveUpload::start_with_base_url(live_request(48_000), format!("http://{addr}"))
+                .expect("live upload starts");
+        let capture: Vec<i16> = (0..24_000)
+            .map(|i| ((i % 400) * 50 - 10_000) as i16)
+            .collect();
+        for block in capture.chunks(480) {
+            tee(block);
+        }
+        drop(tee); // The spool closes its tee when the recording stops.
+        let out = live
+            .finish(Duration::from_secs(10))
+            .await
+            .expect("transcript");
+        let (headers, body) = server.await.unwrap();
+
+        assert_eq!(out.text, "Ao vivo.");
+        assert_eq!(out.transcription_id.as_deref(), Some("tr-live"));
+        assert!(out.sent_pcm);
+        assert_eq!(out.keyterms_sent, 1);
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked"));
+        assert!(headers.to_ascii_lowercase().contains("xi-api-key: el-key"));
+
+        let expected_pcm: Vec<u8> =
+            crate::audio::resample(&capture, 48_000, crate::audio::TARGET_SAMPLE_RATE)
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
+        assert_eq!(out.bytes_sent, expected_pcm.len() as u64);
+        let marker = b"filename=\"audio.pcm\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+        let start = body
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("file part")
+            + marker.len();
+        assert_eq!(&body[start..start + expected_pcm.len()], &expected_pcm[..]);
+        let text = String::from_utf8_lossy(&body).to_string();
+        assert_eq!(field(&text, "model_id"), vec!["scribe_v3"]);
+        assert_eq!(field(&text, "file_format"), vec!["pcm_s16le_16"]);
+        assert_eq!(field(&text, "no_verbatim"), vec!["true"]);
+        assert_eq!(field(&text, "keyterms"), vec!["Sonora"]);
+    }
+
+    #[tokio::test]
+    async fn discarded_live_upload_never_completes_its_body() {
+        for commit_before_drop in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_chunked_request(&mut stream).await.1
+            });
+            let (mut live, mut tee) =
+                LiveUpload::start_with_base_url(live_request(16_000), format!("http://{addr}"))
+                    .expect("live upload starts");
+            tee(&[1, 2, 3, 4]);
+            if commit_before_drop {
+                // A committed upload dropped mid-flight (timeout, app exit)
+                // must still abort; keep the tee open so the body is unfinished.
+                live.commit();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                drop(live);
+                drop(tee);
+            } else {
+                // Cancelled or silent: the tee closes, nothing is committed.
+                drop(tee);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                drop(live);
+            }
+            let body = tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("server sees the connection end")
+                .unwrap();
+            assert!(
+                body.is_none(),
+                "body completed (commit_before_drop={commit_before_drop})"
+            );
+        }
     }
 
     #[tokio::test]

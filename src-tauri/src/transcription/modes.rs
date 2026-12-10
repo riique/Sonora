@@ -314,17 +314,43 @@ async fn run_direct_elevenlabs(
     model: &str,
     api_key: &str,
     duration_ms: Option<u64>,
+    live: Option<crate::elevenlabs::LiveUpload>,
 ) -> Result<ProviderSpeechOutput, String> {
-    let keyterms = crate::elevenlabs::build_keyterms(&state.vocabulary.read());
-    let out = crate::elevenlabs::transcribe_audio(crate::elevenlabs::ElevenLabsTranscribeRequest {
-        audio,
-        ext,
-        api_key,
-        model,
-        keyterms,
-        timeout: Duration::from_secs(120).max(adaptive_request_timeout(duration_ms, audio.len())),
-    })
-    .await?;
+    let timeout = Duration::from_secs(120).max(adaptive_request_timeout(duration_ms, audio.len()));
+    // The recording usually went up while it was spoken; the one-shot upload
+    // below is the fallback whenever that did not work out.
+    let streamed = match live {
+        Some(live) => match live.finish(timeout).await {
+            Ok(out) => Some(out),
+            Err(error) => {
+                log::warn!(
+                    "modes: ElevenLabs live upload failed, uploading the recording: {error}"
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let upload = if streamed.is_some() {
+        "live"
+    } else {
+        "after_stop"
+    };
+    let out = match streamed {
+        Some(out) => out,
+        None => {
+            let keyterms = crate::elevenlabs::build_keyterms(&state.vocabulary.read());
+            crate::elevenlabs::transcribe_audio(crate::elevenlabs::ElevenLabsTranscribeRequest {
+                audio,
+                ext,
+                api_key,
+                model,
+                keyterms,
+                timeout,
+            })
+            .await?
+        }
+    };
 
     let mut metadata = std::collections::BTreeMap::new();
     metadata.insert(
@@ -336,6 +362,7 @@ async fn run_direct_elevenlabs(
         if out.sent_pcm { "pcm_s16le_16" } else { "file" }.into(),
     );
     metadata.insert("keyterms".into(), out.keyterms_sent.into());
+    metadata.insert("upload".into(), upload.into());
 
     let usage = UsageRecord {
         audio_seconds: out.audio_duration_secs,
@@ -599,6 +626,7 @@ pub async fn run_fast_accurate(
     ext: &str,
     _file_name: &str,
     duration_ms: Option<u64>,
+    live: Option<crate::elevenlabs::LiveUpload>,
 ) -> Result<PipelineRun, String> {
     let t0 = std::time::Instant::now();
     let audio_len = audio.len();
@@ -666,7 +694,8 @@ pub async fn run_fast_accurate(
                     run_direct_assemblyai(state, &audio, &model_id, &key, duration_ms).await
                 }
                 TranscriptionProvider::ElevenLabs => {
-                    run_direct_elevenlabs(state, &audio, ext, &model_id, &key, duration_ms).await
+                    run_direct_elevenlabs(state, &audio, ext, &model_id, &key, duration_ms, live)
+                        .await
                 }
                 TranscriptionProvider::OpenRouter => {
                     run_openrouter_audio(
@@ -1033,13 +1062,27 @@ pub async fn run_product_mode_with_duration(
     ext: &str,
     duration_ms: Option<u64>,
 ) -> Result<PipelineRun, String> {
+    run_product_mode_live(state, audio, file_name, mime, ext, duration_ms, None).await
+}
+
+/// [`run_product_mode_with_duration`] for a microphone recording that may
+/// already be uploading to the provider (see [`crate::elevenlabs::LiveUpload`]).
+pub async fn run_product_mode_live(
+    state: &Arc<AppState>,
+    audio: Vec<u8>,
+    file_name: &str,
+    mime: &str,
+    ext: &str,
+    duration_ms: Option<u64>,
+    live: Option<crate::elevenlabs::LiveUpload>,
+) -> Result<PipelineRun, String> {
     let original_state = state;
     let snapshot = state.pipeline_snapshot();
     let state = &snapshot;
     state.pending_failed_pipeline_run.lock().take();
     let mode = TranscriptionMode::FastAccurate;
     let _ = mime;
-    let result = run_fast_accurate(state, audio, ext, file_name, duration_ms).await;
+    let result = run_fast_accurate(state, audio, ext, file_name, duration_ms, live).await;
     let result = match result {
         Ok(result) => result,
         Err(error) => {

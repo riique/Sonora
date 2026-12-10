@@ -8,7 +8,10 @@ pub mod telemetry;
 
 pub use crate::pipeline_run::PipelineRun;
 pub use legacy::transcribe_whisper_fallback_via_openrouter;
-pub use modes::{mode_failed_history, mode_result_to_history, run_product_mode_with_duration};
+pub use modes::{
+    mode_failed_history, mode_result_to_history, run_product_mode_live,
+    run_product_mode_with_duration,
+};
 pub use pipeline::{emit_saved, update_failed_entry};
 
 /// Warms the HTTPS connection to the active transcription provider while the

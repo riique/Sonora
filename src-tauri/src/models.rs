@@ -489,6 +489,8 @@ pub struct AppState {
     pub preroll: Mutex<std::collections::VecDeque<i16>>,
     pub audio_buffer: Mutex<Vec<i16>>,
     pub capture_spool: Mutex<Option<crate::capture_spool::CaptureSpool>>,
+    /// Upload of the recording in progress, fed by the spool's tee.
+    pub live_upload: Mutex<Option<crate::elevenlabs::LiveUpload>>,
     pub capture_fault: Mutex<Option<String>>,
     pub test_stream: Mutex<Option<Stream>>,
     pub test_lease: Mutex<Option<crate::operations::Lease>>,
@@ -560,6 +562,7 @@ impl AppState {
             preroll: Mutex::new(std::collections::VecDeque::new()),
             audio_buffer: Mutex::new(Vec::new()),
             capture_spool: Mutex::new(None),
+            live_upload: Mutex::new(None),
             capture_fault: Mutex::new(None),
             test_stream: Mutex::new(None),
             test_lease: Mutex::new(None),
