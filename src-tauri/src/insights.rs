@@ -1900,13 +1900,9 @@ fn build_response(
         before: event.before.clone(),
         after: event.after.clone(),
         count: event_count(event),
-        in_vocabulary: vocabulary.iter().any(|term| {
-            term.canonical.eq_ignore_ascii_case(&event.after)
-                && term
-                    .aliases
-                    .iter()
-                    .any(|alias| alias.eq_ignore_ascii_case(&event.before))
-        }),
+        in_vocabulary: vocabulary
+            .iter()
+            .any(|term| term.canonical.eq_ignore_ascii_case(&event.after)),
     });
     let audio = summarize_audio(&aggregate);
     let temporal = summarize_temporal(store, &aggregate);

@@ -19,8 +19,6 @@ export type TranscriptionMode =
 
 export type TranscriptionModel =
   | "assemblyai-stt-3-7"
-  | "assemblyai-universal-3-6-pro"
-  | "elevenlabs-scribe-v2"
   | "elevenlabs-scribe-v3";
 export type TranscriptionProvider = "assemblyai" | "open-router" | "elevenlabs";
 
@@ -399,25 +397,9 @@ export interface CorrectionEvent { id: string; before: string; after: string; co
 export const getVocabularySuggestions = () => invoke<CorrectionEvent[]>("get_vocabulary_suggestions");
 export const resolveVocabularySuggestion = (id: string, accepted: boolean) => invoke<void>("resolve_vocabulary_suggestion", { id, accepted });
 
-/** Structured vocabulary category (Phase 06). */
-export type VocabularyCategory =
-  | "ai_model"
-  | "provider"
-  | "application"
-  | "person"
-  | "file"
-  | "command"
-  | "function"
-  | "identifier"
-  | "study_term"
-  | "other";
-
+/** Simple keyterm vocabulary entry sent to speech-to-text providers. */
 export interface VocabularyTerm {
   canonical: string;
-  aliases: string[];
-  category: VocabularyCategory;
-  strict: boolean;
-  enabled: boolean;
 }
 
 export async function getVocabulary(): Promise<VocabularyTerm[]> {

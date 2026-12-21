@@ -19,8 +19,6 @@ import type { Navigate } from "./index";
 
 const MODEL_LABELS: Record<TranscriptionRoute["model"], string> = {
   "assemblyai-stt-3-7": "AssemblyAI-STT-3.7",
-  "assemblyai-universal-3-6-pro": "AssemblyAI Universal-3.6 Pro",
-  "elevenlabs-scribe-v2": "ElevenLabs Scribe v2",
   "elevenlabs-scribe-v3": "ElevenLabs Scribe v3",
 };
 

@@ -144,13 +144,7 @@ pub enum TranscriptionModel {
     #[default]
     #[serde(rename = "assemblyai-stt-3-7")]
     AssemblyAiStt37,
-    /// AssemblyAI Universal-3.6 Pro via OpenRouter STT endpoint.
-    #[serde(rename = "assemblyai-universal-3-6-pro")]
-    AssemblyAiUniversal36Pro,
-    /// ElevenLabs Scribe v2 via OpenRouter STT endpoint.
-    #[serde(rename = "elevenlabs-scribe-v2")]
-    ElevenLabsScribeV2,
-    /// ElevenLabs Scribe v3 via the direct ElevenLabs Speech-to-Text API.
+    /// ElevenLabs Scribe v3 (`scribe_v3` direct or `elevenlabs/scribe-v3` via OpenRouter).
     #[serde(rename = "elevenlabs-scribe-v3")]
     ElevenLabsScribeV3,
 }
@@ -163,30 +157,24 @@ impl<'de> Deserialize<'de> for TranscriptionModel {
         let value = String::deserialize(deserializer)?;
         match value.as_str() {
             "assemblyai-stt-3-7" => Ok(Self::AssemblyAiStt37),
-            "assemblyai-universal-3-6-pro" => Ok(Self::AssemblyAiUniversal36Pro),
-            "elevenlabs-scribe-v2" => Ok(Self::ElevenLabsScribeV2),
             "elevenlabs-scribe-v3" => Ok(Self::ElevenLabsScribeV3),
-            // Retired OpenAI presets migrate to the default OpenRouter preset.
-            "openai-whisper-large-v3"
+            // Retired presets migrate safely to ElevenLabs Scribe v3.
+            "assemblyai-universal-3-6-pro"
+            | "elevenlabs-scribe-v2"
+            | "openai-whisper-large-v3"
             | "openai-whisper-large-v3-turbo"
             | "openai-gpt-4o-transcribe"
-            | "openai-gpt-4o-mini-transcribe" => Ok(Self::AssemblyAiUniversal36Pro),
-            // Legacy Gemini/Meta presets migrate safely without breaking old settings.json.
-            "flash-lite35"
+            | "openai-gpt-4o-mini-transcribe"
+            | "flash-lite35"
             | "flash36"
             | "transcribe35"
             | "gemini-3.5-transcribe"
             | "transcribe-35"
             | "muse-voice-transcribe-1.0"
-            | "muse-voice-transcribe" => Ok(Self::AssemblyAiUniversal36Pro),
+            | "muse-voice-transcribe" => Ok(Self::ElevenLabsScribeV3),
             _ => Err(serde::de::Error::unknown_variant(
                 &value,
-                &[
-                    "assemblyai-stt-3-7",
-                    "assemblyai-universal-3-6-pro",
-                    "elevenlabs-scribe-v2",
-                    "elevenlabs-scribe-v3",
-                ],
+                &["assemblyai-stt-3-7", "elevenlabs-scribe-v3"],
             )),
         }
     }
@@ -196,26 +184,32 @@ impl TranscriptionModel {
     pub fn api_id(self) -> &'static str {
         match self {
             Self::AssemblyAiStt37 => crate::assemblyai::MODEL_STT_3_7,
-            Self::AssemblyAiUniversal36Pro => "assemblyai/universal-3-6-pro",
-            Self::ElevenLabsScribeV2 => "elevenlabs/scribe-v2",
             Self::ElevenLabsScribeV3 => crate::elevenlabs::MODEL_SCRIBE_V3,
         }
     }
 
+    pub fn api_id_for_provider(self, provider: TranscriptionProvider) -> &'static str {
+        match (provider, self) {
+            (TranscriptionProvider::OpenRouter, Self::ElevenLabsScribeV3) => "elevenlabs/scribe-v3",
+            _ => self.api_id(),
+        }
+    }
+
     /// OpenRouter presets offered in the model selector.
-    const OPENROUTER_PRESETS: [Self; 2] =
-        [Self::AssemblyAiUniversal36Pro, Self::ElevenLabsScribeV2];
+    const OPENROUTER_PRESETS: [Self; 1] = [Self::ElevenLabsScribeV3];
 
     /// Maps an OpenRouter model ID back to its preset, when one exists.
     pub fn openrouter_preset_for(model_id: &str) -> Option<Self> {
         let id = model_id.trim();
-        Self::OPENROUTER_PRESETS
-            .into_iter()
-            .find(|preset| preset.api_id().eq_ignore_ascii_case(id))
+        Self::OPENROUTER_PRESETS.into_iter().find(|preset| {
+            preset
+                .api_id_for_provider(TranscriptionProvider::OpenRouter)
+                .eq_ignore_ascii_case(id)
+        })
     }
 
     pub fn is_openrouter_catalog(self) -> bool {
-        !matches!(self, Self::AssemblyAiStt37 | Self::ElevenLabsScribeV3)
+        matches!(self, Self::ElevenLabsScribeV3)
     }
 }
 
@@ -303,7 +297,7 @@ impl TranscriptionRoute {
             }
             TranscriptionProvider::OpenRouter => {
                 if !self.model.is_openrouter_catalog() {
-                    self.model = TranscriptionModel::AssemblyAiUniversal36Pro;
+                    self.model = TranscriptionModel::ElevenLabsScribeV3;
                 }
                 if self.use_custom_model {
                     // If a previously saved custom id is no longer valid, fall back cleanly.
@@ -338,7 +332,7 @@ impl TranscriptionRoute {
         {
             self.custom_model.trim()
         } else {
-            self.model.api_id()
+            self.model.api_id_for_provider(self.provider)
         }
     }
 }
@@ -428,18 +422,18 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_catalog_excludes_gemini_and_supports_universal_3_6_and_custom_ids() {
-        let universal = TranscriptionRoute {
+    fn openrouter_catalog_supports_scribe_v3_and_custom_ids() {
+        let scribe = TranscriptionRoute {
             provider: TranscriptionProvider::OpenRouter,
-            model: TranscriptionModel::AssemblyAiUniversal36Pro,
+            model: TranscriptionModel::ElevenLabsScribeV3,
             use_custom_model: false,
             custom_model: String::new(),
         };
-        assert_eq!(universal.model_id(), "assemblyai/universal-3-6-pro");
+        assert_eq!(scribe.model_id(), "elevenlabs/scribe-v3");
 
         let custom = TranscriptionRoute {
             provider: TranscriptionProvider::OpenRouter,
-            model: TranscriptionModel::AssemblyAiUniversal36Pro,
+            model: TranscriptionModel::ElevenLabsScribeV3,
             use_custom_model: true,
             custom_model: "  mistralai/voxtral-small-24b-2507  ".into(),
         }
@@ -456,7 +450,7 @@ mod tests {
         // Reject malformed custom IDs.
         assert!(TranscriptionRoute {
             provider: TranscriptionProvider::OpenRouter,
-            model: TranscriptionModel::ElevenLabsScribeV2,
+            model: TranscriptionModel::ElevenLabsScribeV3,
             use_custom_model: true,
             custom_model: "not-a-valid-id".into(),
         }
@@ -465,34 +459,33 @@ mod tests {
     }
 
     #[test]
-    fn retired_openai_presets_and_matching_custom_ids_migrate() {
+    fn retired_presets_and_matching_custom_ids_migrate() {
         let openai_json =
             r#"{"model": "openai-whisper-large-v3-turbo", "provider": "open-router"}"#;
         let parsed: TranscriptionRoute = serde_json::from_str(openai_json).unwrap();
-        assert_eq!(parsed.model, TranscriptionModel::AssemblyAiUniversal36Pro);
+        assert_eq!(parsed.model, TranscriptionModel::ElevenLabsScribeV3);
 
-        let custom_scribe = r#"{"model": "assemblyai-universal-3-6-pro", "provider": "open-router", "use_custom_model": true, "custom_model": " elevenlabs/scribe-v2 "}"#;
+        let retired_universal =
+            r#"{"model": "assemblyai-universal-3-6-pro", "provider": "open-router"}"#;
+        let parsed: TranscriptionRoute = serde_json::from_str(retired_universal).unwrap();
+        assert_eq!(parsed.model, TranscriptionModel::ElevenLabsScribeV3);
+        assert_eq!(parsed.model_id(), "elevenlabs/scribe-v3");
+
+        let custom_scribe = r#"{"model": "elevenlabs-scribe-v2", "provider": "open-router", "use_custom_model": true, "custom_model": " elevenlabs/scribe-v3 "}"#;
         let parsed: TranscriptionRoute = serde_json::from_str(custom_scribe).unwrap();
-        assert_eq!(parsed.model, TranscriptionModel::ElevenLabsScribeV2);
+        assert_eq!(parsed.model, TranscriptionModel::ElevenLabsScribeV3);
         assert!(!parsed.use_custom_model);
-        assert_eq!(parsed.model_id(), "elevenlabs/scribe-v2");
+        assert_eq!(parsed.model_id(), "elevenlabs/scribe-v3");
 
         let direct = r#"{"model": "elevenlabs-scribe-v3", "provider": "elevenlabs"}"#;
         let parsed: TranscriptionRoute = serde_json::from_str(direct).unwrap();
         assert_eq!(parsed.provider, TranscriptionProvider::ElevenLabs);
         assert_eq!(parsed.model_id(), "scribe_v3");
 
-        // An OpenRouter-only preset never leaks into the direct ElevenLabs route.
         let mismatched = r#"{"model": "elevenlabs-scribe-v2", "provider": "elevenlabs"}"#;
         let parsed: TranscriptionRoute = serde_json::from_str(mismatched).unwrap();
         assert_eq!(parsed.model, TranscriptionModel::ElevenLabsScribeV3);
-
-        let preset: TranscriptionModel = serde_json::from_str(r#""elevenlabs-scribe-v2""#).unwrap();
-        assert_eq!(preset, TranscriptionModel::ElevenLabsScribeV2);
-        assert_eq!(
-            serde_json::to_string(&preset).unwrap(),
-            r#""elevenlabs-scribe-v2""#
-        );
+        assert_eq!(parsed.model_id(), "scribe_v3");
     }
 
     #[test]
@@ -513,20 +506,17 @@ mod tests {
         );
         assert_eq!(
             parsed_cfg.fast_accurate.model,
-            TranscriptionModel::AssemblyAiUniversal36Pro
+            TranscriptionModel::ElevenLabsScribeV3
         );
-        assert_eq!(
-            parsed_cfg.fast_accurate.model_id(),
-            "assemblyai/universal-3-6-pro"
-        );
+        assert_eq!(parsed_cfg.fast_accurate.model_id(), "elevenlabs/scribe-v3");
     }
 
     #[test]
-    fn removed_meta_route_migrates_to_openrouter_universal_3_6() {
+    fn removed_meta_route_migrates_to_openrouter_scribe_v3() {
         let parsed: TranscriptionRoute =
             serde_json::from_str(r#"{"model": "muse-voice-transcribe-1.0", "provider": "meta"}"#)
                 .unwrap();
         assert_eq!(parsed.provider, TranscriptionProvider::OpenRouter);
-        assert_eq!(parsed.model, TranscriptionModel::AssemblyAiUniversal36Pro);
+        assert_eq!(parsed.model, TranscriptionModel::ElevenLabsScribeV3);
     }
 }

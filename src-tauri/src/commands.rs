@@ -463,24 +463,12 @@ pub async fn resolve_vocabulary_suggestion(
         let event = event.ok_or_else(|| CommandError::Internal("suggestion not found".into()))?;
         let _config = crate::models::CONFIG_LOCK.lock();
         let mut vocabulary = state.vocabulary.read().clone();
-        if let Some(term) = vocabulary
-            .iter_mut()
-            .find(|term| term.canonical == event.after)
+        if !vocabulary
+            .iter()
+            .any(|term| term.canonical.eq_ignore_ascii_case(event.after.trim()))
         {
-            if !term
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(&event.before))
-            {
-                term.aliases.push(event.before);
-            }
-        } else {
             vocabulary.push(crate::vocabulary::VocabularyTerm {
                 canonical: event.after,
-                aliases: vec![event.before],
-                category: crate::vocabulary::VocabularyCategory::Other,
-                strict: true,
-                enabled: true,
             });
         }
         let vocabulary = crate::vocabulary::normalize_and_validate(vocabulary)
@@ -545,24 +533,12 @@ pub async fn add_insight_correction_to_vocabulary(
     }
     let _config = crate::models::CONFIG_LOCK.lock();
     let mut vocabulary = state.vocabulary.read().clone();
-    if let Some(term) = vocabulary
-        .iter_mut()
-        .find(|term| term.canonical.eq_ignore_ascii_case(after.trim()))
+    if !vocabulary
+        .iter()
+        .any(|term| term.canonical.eq_ignore_ascii_case(after.trim()))
     {
-        if !term
-            .aliases
-            .iter()
-            .any(|alias| alias.eq_ignore_ascii_case(before.trim()))
-        {
-            term.aliases.push(before.trim().to_string());
-        }
-    } else {
         vocabulary.push(crate::vocabulary::VocabularyTerm {
             canonical: after.trim().to_string(),
-            aliases: vec![before.trim().to_string()],
-            category: crate::vocabulary::VocabularyCategory::Other,
-            strict: true,
-            enabled: true,
         });
     }
     let vocabulary = crate::vocabulary::normalize_and_validate(vocabulary)

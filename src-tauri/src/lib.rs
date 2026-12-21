@@ -1837,3 +1837,6 @@ mod log_rotation_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod voice_recognition_comparison_tests;

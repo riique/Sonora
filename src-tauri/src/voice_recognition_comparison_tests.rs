@@ -6,7 +6,7 @@
 //! - Multi-second thinking pauses (without cutoff or silence hallucinations)
 //! - Brazilian Portuguese mixed with English (code-switching) & AssemblyAI params
 
-use sonora_lib::{
+use crate::{
     assemblyai, audio_processing, openrouter,
     pipeline_contract::{TranscriptionModel, TranscriptionProvider, TranscriptionRoute},
     speech_presence, transformations, vocabulary,
@@ -326,7 +326,7 @@ fn comparison_long_thinking_pauses_are_preserved_without_cutting_words_or_amplif
 
 #[test]
 fn comparison_portuguese_mixed_with_english_and_assemblyai_comparison_routes() {
-    // Verify direct AssemblyAI-STT-3.7 vs OpenRouter Universal-3.6 Pro route coexistence.
+    // Verify direct AssemblyAI-STT-3.7 vs OpenRouter ElevenLabs Scribe v3 coexistence.
     let direct_37 = TranscriptionRoute {
         provider: TranscriptionProvider::AssemblyAi,
         model: TranscriptionModel::AssemblyAiStt37,
@@ -335,47 +335,33 @@ fn comparison_portuguese_mixed_with_english_and_assemblyai_comparison_routes() {
     }
     .validate()
     .unwrap();
-    let openrouter_36 = TranscriptionRoute {
+    let openrouter_scribe = TranscriptionRoute {
         provider: TranscriptionProvider::OpenRouter,
-        model: TranscriptionModel::AssemblyAiUniversal36Pro,
+        model: TranscriptionModel::ElevenLabsScribeV3,
         use_custom_model: false,
         custom_model: String::new(),
     }
     .validate()
     .unwrap();
     assert_eq!(direct_37.model_id(), "assemblyai-stt-3-7");
-    assert_eq!(openrouter_36.model_id(), "assemblyai/universal-3-6-pro");
-    assert!(openrouter::is_assemblyai_model(openrouter_36.model_id()));
+    assert_eq!(openrouter_scribe.model_id(), "elevenlabs/scribe-v3");
+    assert!(openrouter::is_elevenlabs_model(
+        openrouter_scribe.model_id()
+    ));
 
-    // Verify custom vocabulary feeds AssemblyAI cleanly (no mishearing aliases, strict first).
+    // Verify custom vocabulary feeds AssemblyAI cleanly as plain keyterms.
     let vocab = vec![
         vocabulary::VocabularyTerm {
             canonical: "AssemblyAI".into(),
-            aliases: vec!["assembri ei ai".into(), "assembly ai".into()],
-            category: vocabulary::VocabularyCategory::Provider,
-            strict: true,
-            enabled: true,
         },
         vocabulary::VocabularyTerm {
             canonical: "pull request".into(),
-            aliases: vec!["pula request".into()],
-            category: vocabulary::VocabularyCategory::Command,
-            strict: true,
-            enabled: true,
         },
         vocabulary::VocabularyTerm {
             canonical: "speech_models".into(),
-            aliases: vec!["speech models".into()],
-            category: vocabulary::VocabularyCategory::Identifier,
-            strict: true,
-            enabled: true,
         },
         vocabulary::VocabularyTerm {
             canonical: "Sonora".into(),
-            aliases: vec![],
-            category: vocabulary::VocabularyCategory::Application,
-            strict: false,
-            enabled: true,
         },
     ];
 
@@ -384,19 +370,11 @@ fn comparison_portuguese_mixed_with_english_and_assemblyai_comparison_routes() {
         keyterms,
         vec!["AssemblyAI", "pull request", "speech_models", "Sonora"]
     );
-    assert!(!keyterms.iter().any(|t| t.contains("assembri")));
 
-    // Verify mixed pt-BR + English transcript passes strict vocabulary + formatting + code guard cleanly.
-    let mixed_raw =
-        "Abre o pula request do Sonora usando assembly ai com speech models para fazer deploy";
-    let (after_vocab, hits) = vocabulary::apply_strict_literals(mixed_raw, &vocab);
-    assert_eq!(
-        after_vocab,
-        "Abre o pull request do Sonora usando AssemblyAI com speech_models para fazer deploy"
-    );
-    assert_eq!(hits.len(), 3);
-
-    let guarded = transformations::enforce_protected_spans(&after_vocab, &after_vocab);
-    assert_eq!(guarded.text, after_vocab);
+    // Verify mixed pt-BR + English transcript passes code guard cleanly.
+    let mixed =
+        "Abre o pull request do Sonora usando AssemblyAI com speech_models para fazer deploy";
+    let guarded = transformations::enforce_protected_spans(mixed, mixed);
+    assert_eq!(guarded.text, mixed);
     assert!(guarded.warnings.is_empty());
 }

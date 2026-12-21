@@ -1210,23 +1210,6 @@ pub(crate) fn finalize_product_result(
         result.add_stage(fallback);
     }
 
-    let vocab = state.vocabulary.read().clone();
-    let ts = std::time::Instant::now();
-    let (text, hits) = crate::vocabulary::apply_strict_literals(&result.final_text, &vocab);
-    let strict_ms = ts.elapsed().as_millis() as u64;
-    result.strict_literals_ms = Some(
-        result
-            .strict_literals_ms
-            .unwrap_or(0)
-            .saturating_add(strict_ms),
-    );
-    if !hits.is_empty() {
-        log::info!("modes: strict literals applied ({})", hits.join(", "));
-        result
-            .stages
-            .push(format!("strict_literals:{}", hits.len()));
-        result.warnings.extend(hits);
-    }
     let raw_text = crate::transcription::remove_known_transcription_artifacts(
         &result
             .whisper_text
@@ -1235,10 +1218,10 @@ pub(crate) fn finalize_product_result(
             .or_else(|| result.gemini_text.clone())
             .unwrap_or_else(|| result.final_text.clone()),
     );
-    let refined_candidate = crate::transcription::remove_known_transcription_artifacts(&text);
-    let (guard_source, _) = crate::vocabulary::apply_strict_literals(&raw_text, &vocab);
+    let refined_candidate =
+        crate::transcription::remove_known_transcription_artifacts(&result.final_text);
     let refinement_guard =
-        crate::transformations::enforce_protected_spans(&guard_source, &refined_candidate);
+        crate::transformations::enforce_protected_spans(&raw_text, &refined_candidate);
     result.warnings.extend(refinement_guard.warnings.clone());
     result.transcript.set_raw_once(raw_text.clone());
     result.transcript.refined = Some(refinement_guard.text.clone());

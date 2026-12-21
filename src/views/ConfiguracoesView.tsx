@@ -27,7 +27,6 @@ import {
   type TranscriptionProvider,
   type TranscriptionRoute,
   type VocabularyTerm,
-  type VocabularyCategory,
   type WidgetVisibilityMode,
 } from "../lib/tauri";
 import { getThemePreference, setThemePreference, type ThemePreference } from "../lib/theme";
@@ -269,8 +268,7 @@ const DIRECT_ELEVENLABS_MODELS: { id: TranscriptionModel; label: string }[] = [
 ];
 
 const OPENROUTER_MODELS: { id: TranscriptionModel; label: string }[] = [
-  { id: "assemblyai-universal-3-6-pro", label: "AssemblyAI Universal-3.6 Pro" },
-  { id: "elevenlabs-scribe-v2", label: "ElevenLabs Scribe v2" },
+  { id: "elevenlabs-scribe-v3", label: "ElevenLabs Scribe v3" },
 ];
 
 const CUSTOM_MODEL_OPTION = "__custom__";
@@ -333,7 +331,7 @@ function TranscricaoTab() {
     <div>
       <Section
         title="Modelo"
-        description="Use AssemblyAI-STT-3.7 ou ElevenLabs Scribe v3 diretamente pela API oficial, ou compare com modelos do OpenRouter (Universal-3.6 Pro ou ElevenLabs Scribe v2) e qualquer ID customizado compatível. Em caso de falha do provedor, o Whisper pelo OpenRouter atua como reserva."
+        description="Use AssemblyAI-STT-3.7 ou ElevenLabs Scribe v3 diretamente pela API oficial, ou pelo OpenRouter com ElevenLabs Scribe v3 e qualquer ID customizado compatível. Em caso de falha do provedor, o Whisper pelo OpenRouter atua como reserva."
         action={status && <span role="status" className={"inline-flex items-center gap-1.5 text-[12px] " + (status.ok ? "text-cue" : "text-live")}>{status.ok && <Check className="h-3.5 w-3.5" aria-hidden />}{status.text}</span>}
       >
         {route ? (
@@ -356,7 +354,7 @@ function TranscricaoTab() {
                   } else {
                     const nextModel = OPENROUTER_MODELS.some((m) => m.id === route.model)
                       ? route.model
-                      : "assemblyai-universal-3-6-pro";
+                      : "elevenlabs-scribe-v3";
                     setCustomOpen(false);
                     persistRoute({
                       ...route,
@@ -401,7 +399,7 @@ function TranscricaoTab() {
             {route.provider === "open-router" && customOpen && (
               <PreferenceRow
                 title="ID customizado"
-                description="Informe qualquer ID compatível no formato provedor/modelo (ex.: assemblyai/universal-3-6-pro ou elevenlabs/scribe-v2)."
+                description="Informe qualquer ID compatível no formato provedor/modelo (ex.: elevenlabs/scribe-v3 ou openai/whisper-large-v3)."
                 htmlFor="route-custom-model"
               >
                 <div className="flex w-[320px] max-w-full gap-2">
@@ -445,7 +443,7 @@ type KeyId = "assemblyai" | "elevenlabs" | "openrouter";
 const PROVIDERS: { id: KeyId; name: string; placeholder: string; usedBy: string }[] = [
   { id: "assemblyai", name: "AssemblyAI", placeholder: "Chave da API da AssemblyAI…", usedBy: "Transcrição direta com AssemblyAI-STT-3.7" },
   { id: "elevenlabs", name: "ElevenLabs", placeholder: "Chave da API da ElevenLabs…", usedBy: "Transcrição direta com ElevenLabs Scribe v3" },
-  { id: "openrouter", name: "OpenRouter", placeholder: "sk-or-v1-…", usedBy: "Universal-3.6 Pro, Scribe v2, IDs customizados, reserva Whisper, comando de voz e retrato da voz" },
+  { id: "openrouter", name: "OpenRouter", placeholder: "sk-or-v1-…", usedBy: "ElevenLabs Scribe v3, IDs customizados, reserva Whisper, comando de voz e retrato da voz" },
 ];
 
 function ProvedoresList() {
@@ -557,28 +555,14 @@ function ProvedoresList() {
 
 /* ------------------------------- Vocabulário ------------------------------ */
 
-const VOCAB_CATEGORIES: { id: VocabularyCategory; label: string }[] = [
-  { id: "ai_model", label: "Modelo de IA" },
-  { id: "provider", label: "Provedor" },
-  { id: "application", label: "Aplicativo" },
-  { id: "person", label: "Pessoa" },
-  { id: "file", label: "Arquivo" },
-  { id: "command", label: "Comando" },
-  { id: "function", label: "Função" },
-  { id: "identifier", label: "Identificador" },
-  { id: "study_term", label: "Termo de estudo" },
-  { id: "other", label: "Outro" },
-];
-
 function emptyTerm(): VocabularyTerm {
-  return { canonical: "", aliases: [], category: "other", strict: false, enabled: true };
+  return { canonical: "" };
 }
 
 function VocabularioTab() {
   const [terms, setTerms] = useState<VocabularyTerm[]>([]);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<VocabularyTerm>(emptyTerm());
-  const [aliasDraft, setAliasDraft] = useState("");
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [error, setError] = useState("");
@@ -605,7 +589,6 @@ function VocabularioTab() {
     setFormOpen(false);
     setEditingIndex(null);
     setDraft(emptyTerm());
-    setAliasDraft("");
     setError("");
   };
 
@@ -622,21 +605,9 @@ function VocabularioTab() {
     }
   };
 
-  const addAlias = () => {
-    const alias = aliasDraft.trim();
-    if (!alias) return;
-    setDraft((d) => ({ ...d, aliases: d.aliases.includes(alias) ? d.aliases : [...d.aliases, alias] }));
-    setAliasDraft("");
-  };
-
   const filtered = query.trim()
-    ? terms.filter((t) => {
-        const q = query.trim().toLowerCase();
-        return t.canonical.toLowerCase().includes(q) || t.aliases.some((a) => a.toLowerCase().includes(q)) || t.category.includes(q);
-      })
+    ? terms.filter((t) => t.canonical.toLowerCase().includes(query.trim().toLowerCase()))
     : terms;
-
-  const categoryLabel = (id: VocabularyCategory) => VOCAB_CATEGORIES.find((c) => c.id === id)?.label ?? id;
 
   return (
     <div>
@@ -660,72 +631,60 @@ function VocabularioTab() {
 
       {formOpen ? (
         <section className="mb-10 animate-fade-in border-y border-line py-6" aria-labelledby="vocab-form-title">
-          <h3 id="vocab-form-title" className="section-title">{editingIndex !== null ? "Editar termo" : "Novo termo"}</h3>
-          <div className="mt-4 grid grid-cols-[minmax(0,1fr)_200px] gap-4 max-[640px]:grid-cols-1">
-            <div>
-              <label htmlFor="vocabulary-canonical" className="field-label">Grafia correta</label>
-              <Input id="vocabulary-canonical" autoFocus placeholder="provider-routing.json" value={draft.canonical} onChange={(e) => setDraft((d) => ({ ...d, canonical: e.target.value }))} spellCheck={false} />
-            </div>
-            <div>
-              <label htmlFor="vocabulary-category" className="field-label">Categoria</label>
-              <Select id="vocabulary-category" wrapperClassName="w-full" className="w-full" value={draft.category} onChange={(e) => setDraft((d) => ({ ...d, category: e.target.value as VocabularyCategory }))}>
-                {VOCAB_CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-              </Select>
-            </div>
-          </div>
+          <h3 id="vocab-form-title" className="section-title">{editingIndex !== null ? "Editar keyterm" : "Novo keyterm"}</h3>
           <div className="mt-4">
-            <label htmlFor="vocabulary-alias" className="field-label">Como costuma soar <span className="font-normal text-muted">· Enter para incluir</span></label>
-            <div className="flex gap-2">
-              <Input id="vocabulary-alias" placeholder="provider routing json" value={aliasDraft} onChange={(e) => setAliasDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addAlias(); } }} spellCheck={false} />
-              <Button onClick={addAlias} disabled={!aliasDraft.trim()}>Incluir</Button>
-            </div>
-            {draft.aliases.length > 0 && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {draft.aliases.map((a) => (
-                  <span key={a} className="inline-flex h-7 items-center gap-1 rounded-full bg-fill pl-3 pr-1.5 text-[12px] text-strong">
-                    {a}
-                    <button type="button" className="flex h-5 w-5 items-center justify-center rounded-full text-muted hover:bg-line hover:text-ink" onClick={() => setDraft((d) => ({ ...d, aliases: d.aliases.filter((x) => x !== a) }))} aria-label={`Remover ${a}`}>
-                      <X className="h-3 w-3" aria-hidden />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-5">
-              <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-strong"><input type="checkbox" checked={draft.strict} onChange={(e) => setDraft((d) => ({ ...d, strict: e.target.checked }))} />Literal</label>
-              <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-strong"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft((d) => ({ ...d, enabled: e.target.checked }))} />Ativo</label>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="ghost" onClick={closeForm}>Cancelar</Button>
-              <Button
-                variant="primary"
-                disabled={saving || !draft.canonical.trim()}
-                onClick={() => {
+            <label htmlFor="vocabulary-canonical" className="field-label">Keyterm</label>
+            <Input
+              id="vocabulary-canonical"
+              autoFocus
+              placeholder="provider-routing.json"
+              value={draft.canonical}
+              onChange={(e) => setDraft({ canonical: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
                   const canonical = draft.canonical.trim();
-                  if (!canonical) { setError("Informe a grafia correta."); return; }
-                  const term = { ...draft, canonical };
+                  if (!canonical || saving) return;
                   if (editingIndex !== null) {
                     const next = [...terms];
-                    next[editingIndex] = term;
+                    next[editingIndex] = { canonical };
                     void persist(next);
                   } else {
-                    void persist([...terms, term]);
+                    void persist([...terms, { canonical }]);
                   }
-                }}
-              >
-                {editingIndex !== null ? "Salvar" : "Adicionar"}
-              </Button>
-            </div>
+                }
+              }}
+              spellCheck={false}
+            />
+          </div>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button variant="ghost" onClick={closeForm}>Cancelar</Button>
+            <Button
+              variant="primary"
+              disabled={saving || !draft.canonical.trim()}
+              onClick={() => {
+                const canonical = draft.canonical.trim();
+                if (!canonical) { setError("Informe o keyterm."); return; }
+                const term: VocabularyTerm = { canonical };
+                if (editingIndex !== null) {
+                  const next = [...terms];
+                  next[editingIndex] = term;
+                  void persist(next);
+                } else {
+                  void persist([...terms, term]);
+                }
+              }}
+            >
+              {editingIndex !== null ? "Salvar" : "Adicionar"}
+            </Button>
           </div>
           {error && <p className="mt-3 text-[12.5px] text-live" role="alert">{error}</p>}
         </section>
       ) : null}
 
       <div className="mb-4 flex items-center gap-3">
-        {terms.length > 0 && <Input type="search" aria-label="Buscar no vocabulário" placeholder="Buscar termo ou variação" value={query} onChange={(e) => setQuery(e.target.value)} />}
-        {!formOpen && <Button className={terms.length ? "" : "ml-0"} onClick={() => { setDraft(emptyTerm()); setEditingIndex(null); setFormOpen(true); }}><Plus className="h-4 w-4" aria-hidden />Novo termo</Button>}
+        {terms.length > 0 && <Input type="search" aria-label="Buscar keyterm" placeholder="Buscar keyterm" value={query} onChange={(e) => setQuery(e.target.value)} />}
+        {!formOpen && <Button className={terms.length ? "" : "ml-0"} onClick={() => { setDraft(emptyTerm()); setEditingIndex(null); setFormOpen(true); }}><Plus className="h-4 w-4" aria-hidden />Novo keyterm</Button>}
       </div>
 
       {loading ? (
@@ -733,8 +692,8 @@ function VocabularioTab() {
       ) : filtered.length === 0 ? (
         <div className="border-t border-line">
           <EmptyState
-            title={query.trim() ? "Nenhum termo encontrado" : "Nenhum termo ainda"}
-            description={query.trim() ? "Tente outra grafia ou variação." : "Cadastre nomes de arquivo, modelos ou marcas que a fala costuma errar."}
+            title={query.trim() ? "Nenhum keyterm encontrado" : "Nenhum keyterm ainda"}
+            description={query.trim() ? "Tente outra grafia." : "Cadastre nomes, arquivos, modelos ou termos técnicos para enviar como keyterms."}
           />
         </div>
       ) : (
@@ -742,16 +701,10 @@ function VocabularioTab() {
           {filtered.map((t) => {
             const realIdx = terms.indexOf(t);
             return (
-              <li key={`${t.canonical}-${realIdx}`} className="group flex items-start justify-between gap-4 py-3.5">
-                <div className={"min-w-0 " + (t.enabled ? "" : "opacity-55")}>
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <span className="break-all font-mono text-[12.5px] font-medium text-ink">{t.canonical}</span>
-                    <span className="meta-label">{categoryLabel(t.category)}{t.strict ? " · literal" : ""}{!t.enabled ? " · pausado" : ""}</span>
-                  </div>
-                  {t.aliases.length > 0 && <p className="mt-1 text-[12.5px] text-muted">soa como {t.aliases.map((a) => `“${a}”`).join(", ")}</p>}
-                </div>
+              <li key={`${t.canonical}-${realIdx}`} className="group flex items-center justify-between gap-4 py-3">
+                <span className="min-w-0 break-all font-mono text-[12.5px] font-medium text-ink">{t.canonical}</span>
                 <div className="reveal-on-row flex shrink-0 gap-1">
-                  <Button variant="ghost" size="sm" onClick={() => { setEditingIndex(realIdx); setDraft({ ...t, aliases: [...t.aliases] }); setFormOpen(true); }}>Editar</Button>
+                  <Button variant="ghost" size="sm" onClick={() => { setEditingIndex(realIdx); setDraft({ canonical: t.canonical }); setFormOpen(true); }}>Editar</Button>
                   <Button variant="danger" size="sm" onClick={() => { if (window.confirm(`Remover “${t.canonical}” do vocabulário?`)) void persist(terms.filter((_, i) => i !== realIdx)); }}>Remover</Button>
                 </div>
               </li>

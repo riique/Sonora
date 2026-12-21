@@ -56,12 +56,9 @@ pub async fn warm_connection() {
 /// Vocabulary terms in the shape ElevenLabs accepts: at most 50 characters,
 /// 5 words, and none of `< > { } [ ] \`.
 pub fn build_keyterms(vocab: &[crate::vocabulary::VocabularyTerm]) -> Vec<String> {
-    let mut ordered: Vec<&crate::vocabulary::VocabularyTerm> =
-        vocab.iter().filter(|term| term.enabled).collect();
-    ordered.sort_by_key(|term| !term.strict);
     let mut seen = HashSet::new();
-    ordered
-        .into_iter()
+    vocab
+        .iter()
         .map(|term| term.canonical.trim())
         .filter(|term| {
             !term.is_empty()
@@ -612,7 +609,7 @@ fn truncate_error(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocabulary::{VocabularyCategory, VocabularyTerm};
+    use crate::vocabulary::VocabularyTerm;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -620,32 +617,25 @@ mod tests {
     /// Serializes tests that read or flip the process-wide keyterm flag.
     static KEYTERMS_FLAG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    fn term(canonical: &str, strict: bool, enabled: bool) -> VocabularyTerm {
+    fn term(canonical: &str) -> VocabularyTerm {
         VocabularyTerm {
             canonical: canonical.into(),
-            aliases: vec!["alias errado".into()],
-            category: VocabularyCategory::Other,
-            strict,
-            enabled,
         }
     }
 
     #[test]
     fn keyterms_respect_elevenlabs_limits() {
         let vocab = vec![
-            term("Tauri", false, true),
-            term("Sonora", true, true),
-            term("sonora", false, true),
-            term("desligado", false, false),
-            term("um dois três quatro cinco seis", false, true),
-            term("[colchetes]", false, true),
-            term(&"x".repeat(51), false, true),
+            term("Sonora"),
+            term("Tauri"),
+            term("sonora"),
+            term("um dois três quatro cinco seis"),
+            term("[colchetes]"),
+            term(&"x".repeat(51)),
         ];
         assert_eq!(build_keyterms(&vocab), vec!["Sonora", "Tauri"]);
 
-        let many: Vec<_> = (0..150)
-            .map(|i| term(&format!("termo{i}"), false, true))
-            .collect();
+        let many: Vec<_> = (0..150).map(|i| term(&format!("termo{i}"))).collect();
         assert_eq!(build_keyterms(&many).len(), MAX_KEYTERMS);
     }
 

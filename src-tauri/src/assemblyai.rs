@@ -57,9 +57,7 @@ pub async fn warm_connection() {
     }
 }
 
-/// Builds a clean `keyterms_prompt` list from the user's enabled custom
-/// vocabulary. Strict terms come first; phonetic mishearing aliases are never
-/// sent as keyterms because they represent the *wrong* spellings.
+/// Builds a clean `keyterms_prompt` list from the user's custom vocabulary.
 /// Phrases are capped at 6 words and 50 characters per AssemblyAI guidance.
 pub fn build_keyterms(
     vocab: &[crate::vocabulary::VocabularyTerm],
@@ -68,13 +66,9 @@ pub fn build_keyterms(
     if max_terms == 0 {
         return Vec::new();
     }
-    let mut ordered: Vec<&crate::vocabulary::VocabularyTerm> =
-        vocab.iter().filter(|term| term.enabled).collect();
-    ordered.sort_by_key(|term| !term.strict);
-
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for term in ordered {
+    for term in vocab {
         let canonical = term.canonical.trim();
         if canonical.is_empty()
             || canonical.chars().any(char::is_control)
@@ -519,7 +513,7 @@ fn truncate_error(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocabulary::{VocabularyCategory, VocabularyTerm};
+    use crate::vocabulary::VocabularyTerm;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -527,41 +521,24 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    fn vocab_term(
-        canonical: &str,
-        aliases: &[&str],
-        strict: bool,
-        enabled: bool,
-    ) -> VocabularyTerm {
+    fn vocab_term(canonical: &str) -> VocabularyTerm {
         VocabularyTerm {
             canonical: canonical.into(),
-            aliases: aliases.iter().map(|s| (*s).into()).collect(),
-            category: VocabularyCategory::Other,
-            strict,
-            enabled,
         }
     }
 
     #[test]
-    fn keyterms_prioritize_strict_exclude_aliases_and_enforce_limits() {
+    fn keyterms_dedupe_and_enforce_limits() {
         let terms = vec![
-            vocab_term("Tauri", &["taure", "tory"], false, true),
-            vocab_term("Sonora", &["som ora"], true, true),
-            vocab_term("sonora", &[], false, true),
-            vocab_term("Desativado", &[], true, false),
-            vocab_term(
-                "uma frase muito longa com mais de seis palavras aqui",
-                &[],
-                true,
-                true,
-            ),
-            vocab_term("linha\nquebrada", &[], true, true),
+            vocab_term("Sonora"),
+            vocab_term("Tauri"),
+            vocab_term("sonora"),
+            vocab_term("uma frase muito longa com mais de seis palavras aqui"),
+            vocab_term("linha\nquebrada"),
         ];
 
         let keyterms = build_keyterms(&terms, MAX_DIRECT_KEYTERMS);
         assert_eq!(keyterms, vec!["Sonora", "Tauri"]);
-        assert!(!keyterms.contains(&"taure".to_string()));
-        assert!(!keyterms.contains(&"som ora".to_string()));
     }
 
     #[test]
