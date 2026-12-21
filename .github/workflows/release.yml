@@ -126,12 +126,8 @@ jobs:
           if (-not (Test-Path dist/index.html)) { Set-Content -Path dist/index.html -Value '' }
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
       - run: cargo test --locked --lib
         working-directory: src-tauri
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
 
   pr-installer:
     if: github.ref != 'refs/heads/main'
@@ -163,8 +159,6 @@ jobs:
       - run: npm ci --prefer-offline --no-audit --no-fund
       # Unsigned NSIS installer for reviewing branches and PRs (skips WiX MSI).
       - run: npm run tauri build -- --bundles nsis --config src-tauri/tauri.qualification.conf.json -- --locked
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
       - name: Package checksums
         shell: pwsh
         run: |
@@ -228,7 +222,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
         with:
           # Only the NSIS .exe: it is what users install and what the updater
           # applies. Skipping the MSI saves a WiX build on every release.

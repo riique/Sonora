@@ -415,6 +415,9 @@ mod tests {
         assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
         assert!(xml.contains("<Arguments>--autostart</Arguments>"));
         assert!(xml.contains(r"C:\Program Files\Sonora &amp; Friends\Sonora.exe"));
-        assert_eq!(escape_xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+        assert_eq!(
+            escape_xml("a&b<c>d\"e'f"),
+            "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+        );
     }
 }
