@@ -159,3 +159,262 @@ pub fn restart_elevated() -> Result<(), String> {
     log::info!("elevation: elevated instance launched, exiting");
     std::process::exit(0);
 }
+
+#[cfg(windows)]
+mod autostart {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const VALUE_NAME: &str = "Sonora";
+    const TASK_NAME: &str = "Sonora";
+
+    fn hidden_command(program: &str, args: &[&str]) -> std::process::Command {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    pub(crate) fn escape_xml(input: &str) -> String {
+        input
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    pub(crate) fn task_xml(exe_path: &str) -> String {
+        let command = escape_xml(exe_path);
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+  <RegistrationInfo>\r\n\
+    <Description>Inicia o Sonora com o Windows com privilegios de administrador.</Description>\r\n\
+  </RegistrationInfo>\r\n\
+  <Triggers>\r\n\
+    <LogonTrigger>\r\n\
+      <Enabled>true</Enabled>\r\n\
+    </LogonTrigger>\r\n\
+  </Triggers>\r\n\
+  <Principals>\r\n\
+    <Principal id=\"Author\">\r\n\
+      <LogonType>InteractiveToken</LogonType>\r\n\
+      <RunLevel>HighestAvailable</RunLevel>\r\n\
+    </Principal>\r\n\
+  </Principals>\r\n\
+  <Settings>\r\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <AllowHardTerminate>true</AllowHardTerminate>\r\n\
+    <StartWhenAvailable>false</StartWhenAvailable>\r\n\
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n\
+    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n\
+    <Enabled>true</Enabled>\r\n\
+    <Hidden>false</Hidden>\r\n\
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n\
+    <WakeToRun>false</WakeToRun>\r\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
+    <Priority>7</Priority>\r\n\
+  </Settings>\r\n\
+  <Actions Context=\"Author\">\r\n\
+    <Exec>\r\n\
+      <Command>{command}</Command>\r\n\
+      <Arguments>--autostart</Arguments>\r\n\
+    </Exec>\r\n\
+  </Actions>\r\n\
+</Task>\r\n"
+        )
+    }
+
+    fn encode_utf16le_bom(text: &str) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(2 + text.len() * 2);
+        bytes.extend_from_slice(&[0xFF, 0xFE]);
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn has_run_key() -> Result<bool, String> {
+        let output = hidden_command("reg", &["query", RUN_KEY, "/v", VALUE_NAME])
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(output.status.success())
+    }
+
+    fn delete_run_key() {
+        let _ = hidden_command("reg", &["delete", RUN_KEY, "/v", VALUE_NAME, "/f"]).output();
+    }
+
+    fn set_run_key(exe_path: &str) -> Result<(), String> {
+        let val = format!("\"{exe_path}\" --autostart");
+        let status = hidden_command(
+            "reg",
+            &[
+                "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &val, "/f",
+            ],
+        )
+        .status()
+        .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Falha ao configurar inicialização no registro.".into())
+        }
+    }
+
+    fn has_task() -> Result<bool, String> {
+        let output = hidden_command("schtasks", &["/Query", "/TN", TASK_NAME])
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(output.status.success())
+    }
+
+    fn delete_task() -> Result<(), String> {
+        if !has_task().unwrap_or(false) {
+            return Ok(());
+        }
+        let status = hidden_command("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Falha ao remover a tarefa agendada de inicialização.".into())
+        }
+    }
+
+    fn create_elevated_task(exe_path: &str) -> Result<(), String> {
+        if !super::current_process_elevated() {
+            return Err(
+                "Abra o Sonora como administrador para configurar a inicialização direta sem aviso do Windows."
+                    .into(),
+            );
+        }
+        let xml_path = std::env::temp_dir().join(format!(
+            "sonora-autostart-{}-{}.xml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let xml_bytes = encode_utf16le_bom(&task_xml(exe_path));
+        std::fs::write(&xml_path, xml_bytes).map_err(|e| e.to_string())?;
+        let xml_path_str = xml_path.to_string_lossy().into_owned();
+        let output = hidden_command(
+            "schtasks",
+            &["/Create", "/TN", TASK_NAME, "/XML", &xml_path_str, "/F"],
+        )
+        .output();
+        let _ = std::fs::remove_file(&xml_path);
+        let output = output.map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            if detail.is_empty() {
+                Err("Falha ao criar a tarefa agendada de inicialização como administrador.".into())
+            } else {
+                Err(format!(
+                    "Falha ao criar a tarefa agendada de inicialização como administrador: {detail}"
+                ))
+            }
+        }
+    }
+
+    pub fn is_autostart_enabled() -> Result<bool, String> {
+        Ok(has_task().unwrap_or(false) || has_run_key()?)
+    }
+
+    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+        if !enabled {
+            delete_run_key();
+            return delete_task();
+        }
+
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Não foi possível obter o caminho do executável: {e}"))?;
+        let exe_path_str = exe_path.to_string_lossy();
+
+        if crate::settings::load_run_as_admin() {
+            create_elevated_task(&exe_path_str)?;
+            delete_run_key();
+            Ok(())
+        } else {
+            set_run_key(&exe_path_str)?;
+            let _ = delete_task();
+            Ok(())
+        }
+    }
+
+    /// Keeps an already-enabled autostart entry aligned with `run_as_admin`.
+    /// Never enables autostart when the user has turned it off.
+    pub fn sync_autostart_if_enabled() -> Result<(), String> {
+        let task_exists = has_task().unwrap_or(false);
+        let run_exists = has_run_key().unwrap_or(false);
+        if !task_exists && !run_exists {
+            return Ok(());
+        }
+
+        let exe_path = std::env::current_exe()
+            .map_err(|e| format!("Não foi possível obter o caminho do executável: {e}"))?;
+        let exe_path_str = exe_path.to_string_lossy();
+
+        if crate::settings::load_run_as_admin() {
+            if super::current_process_elevated() {
+                create_elevated_task(&exe_path_str)?;
+                if run_exists {
+                    delete_run_key();
+                    log::info!("autostart: migrated Run key to elevated scheduled task");
+                }
+            }
+        } else if task_exists {
+            set_run_key(&exe_path_str)?;
+            let _ = delete_task();
+            log::info!("autostart: migrated elevated scheduled task back to Run key");
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub use autostart::{is_autostart_enabled, set_autostart, sync_autostart_if_enabled};
+
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn sync_autostart_if_enabled() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::autostart::{escape_xml, task_xml};
+
+    #[test]
+    fn task_xml_escapes_path_and_sets_highest_run_level() {
+        let xml = task_xml(r"C:\Program Files\Sonora & Friends\Sonora.exe");
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<Arguments>--autostart</Arguments>"));
+        assert!(xml.contains(r"C:\Program Files\Sonora &amp; Friends\Sonora.exe"));
+        assert_eq!(escape_xml("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
+    }
+}

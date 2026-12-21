@@ -738,6 +738,9 @@ pub async fn set_run_as_admin(value: bool) -> Result<(), CommandError> {
                 return Err(CommandError::Internal(error));
             }
         }
+        if let Err(error) = crate::elevation::sync_autostart_if_enabled() {
+            log::warn!("set_run_as_admin: failed to sync autostart: {error}");
+        }
         Ok(())
     })
     .await
@@ -868,50 +871,18 @@ pub async fn undo_ai_edit(
         .map_err(CommandError::Internal)
 }
 
-/// Builds a `reg` Command pre-configured to never flash a console window.
-///
-/// On Windows, spawning any console application (.exe) from a GUI process
-/// creates a visible `cmd.exe`-style window for the brief moment the child
-/// is alive. When the user rapidly toggles between settings sub-tabs this
-/// surfaces as an annoying CMD flicker, so we attach the
-/// `CREATE_NO_WINDOW` creation flag to every `reg` invocation.
-#[cfg(target_os = "windows")]
-fn reg_command(args: &[&str]) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new("reg");
-    cmd.args(args);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
 /// `get_autostart`
 ///
-/// Checks if the application is registered to start automatically on Windows.
+/// Checks if the application is registered to start automatically on Windows
+/// (either via elevated Task Scheduler entry or the per-user Run key).
 ///
-/// Runs on `spawn_blocking` because spawning `reg.exe` and waiting for it
-/// is a blocking operation that would otherwise stall the Tauri IPC
-/// dispatcher thread and freeze the UI for a couple of seconds every time
-/// the settings view mounts.
+/// Runs on `spawn_blocking` because spawning `schtasks.exe`/`reg.exe` is a
+/// blocking operation that would otherwise stall the Tauri IPC dispatcher
+/// thread.
 #[tauri::command]
 pub async fn get_autostart() -> Result<bool, CommandError> {
     tokio::task::spawn_blocking(|| {
-        #[cfg(target_os = "windows")]
-        {
-            let output = reg_command(&[
-                "query",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                "Sonora",
-            ])
-            .output()
-            .map_err(|e| CommandError::Internal(e.to_string()))?;
-            Ok(output.status.success())
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Ok(false)
-        }
+        crate::elevation::is_autostart_enabled().map_err(CommandError::Internal)
     })
     .await
     .map_err(|e| CommandError::Internal(e.to_string()))?
@@ -919,61 +890,16 @@ pub async fn get_autostart() -> Result<bool, CommandError> {
 
 /// `set_autostart`
 ///
-/// Enables or disables the application autostart registry key on Windows.
+/// Enables or disables automatic startup on Windows. When `run_as_admin` is
+/// enabled, registers a Task Scheduler logon task with `HighestAvailable`
+/// run level so Windows starts Sonora elevated without a UAC prompt.
 ///
-/// Like `get_autostart`, runs off the IPC thread so the blocking `reg`
-/// invocation never stalls the frontend.
+/// Like `get_autostart`, runs off the IPC thread so subprocess invocations
+/// never stall the frontend.
 #[tauri::command]
 pub async fn set_autostart(enabled: bool) -> Result<(), CommandError> {
     tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        {
-            if enabled {
-                let exe_path = std::env::current_exe().map_err(|e| {
-                    CommandError::Internal(format!(
-                        "Não foi possível obter o caminho do executável: {}",
-                        e
-                    ))
-                })?;
-                let exe_path_str = exe_path.to_string_lossy();
-                let val = format!("\"{}\" --autostart", exe_path_str);
-
-                let status = reg_command(&[
-                    "add",
-                    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                    "/v",
-                    "Sonora",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &val,
-                    "/f",
-                ])
-                .status()
-                .map_err(|e| CommandError::Internal(e.to_string()))?;
-
-                if !status.success() {
-                    return Err(CommandError::Internal(
-                        "Falha ao configurar inicialização no registro.".to_string(),
-                    ));
-                }
-            } else {
-                // Delete might fail if the key does not exist. We run it, but don't strictly crash if it fails because it's already removed.
-                let _ = reg_command(&[
-                    "delete",
-                    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                    "/v",
-                    "Sonora",
-                    "/f",
-                ])
-                .status();
-            }
-            Ok(())
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Ok(())
-        }
+        crate::elevation::set_autostart(enabled).map_err(CommandError::Internal)
     })
     .await
     .map_err(|e| CommandError::Internal(e.to_string()))?

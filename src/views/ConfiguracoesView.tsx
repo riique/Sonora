@@ -217,13 +217,13 @@ function GeralTab() {
       <Section title="Comportamento" description="Ao fechar a janela, o Sonora continua na bandeja do sistema. Use Sair no menu do ícone para encerrar.">
         <RowGroup>
           <PreferenceRow title="Iniciar com o Windows" description="Abre o Sonora em segundo plano ao ligar o computador.">
-            <Toggle label="Iniciar com o Windows" checked={startup} onChange={(v) => { setStartup(v); invoke("set_autostart", { enabled: v }).catch(console.error); }} />
+            <Toggle label="Iniciar com o Windows" checked={startup} onChange={(v) => { setStartup(v); invoke("set_autostart", { enabled: v }).catch((e) => { console.error("set_autostart failed:", e); setStartup(!v); }); }} />
           </PreferenceRow>
           <PreferenceRow
             title="Executar como administrador"
             description={runAsAdminError || (runAsAdmin?.enabled && !runAsAdmin.elevated
               ? "Ativado, mas o Sonora está sem privilégios agora. Reinicie e confirme o aviso do Windows."
-              : "Permite colar automaticamente em aplicativos abertos como administrador. O Windows pede confirmação ao abrir o Sonora.")}
+              : "Permite colar automaticamente em aplicativos abertos como administrador. Com \"Iniciar com o Windows\" ativo, abre elevado direto, sem aviso do Windows.")}
           >
             <Toggle
               label="Executar como administrador"

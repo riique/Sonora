@@ -1475,6 +1475,14 @@ pub fn run() {
                             if let Err(error) = elevation::restart_elevated() {
                                 log::warn!("elevation: staying non-elevated: {error}");
                             }
+                        } else if settings::load_run_as_admin()
+                            && elevation::current_process_elevated()
+                        {
+                            std::thread::spawn(|| {
+                                if let Err(error) = elevation::sync_autostart_if_enabled() {
+                                    log::warn!("autostart: sync failed: {error}");
+                                }
+                            });
                         }
                         learning::init(dir.clone());
                         insights::init(dir.clone());
