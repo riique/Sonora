@@ -201,16 +201,31 @@ pub fn is_elevenlabs_model(model: &str) -> bool {
     model.trim().to_ascii_lowercase().starts_with("elevenlabs/")
 }
 
+fn is_elevenlabs_scribe_v3(model: &str) -> bool {
+    let id = model.trim().to_ascii_lowercase();
+    is_elevenlabs_model(&id) && (id.contains("scribe-v3") || id.contains("scribe_v3"))
+}
+
 /// Dictation defaults forwarded to ElevenLabs through OpenRouter's provider
-/// passthrough. OpenRouter silently drops keys a provider does not accept.
-fn elevenlabs_provider_options() -> serde_json::Value {
+/// passthrough (`provider.options.elevenlabs`). Scribe v3-only fields
+/// (`numbers_format`, `language_code`, `secondary_language_codes`) are gated
+/// to Scribe v3 so older models like `elevenlabs/scribe-v2` keep working.
+fn elevenlabs_provider_options(model: &str, include_v3_extras: bool) -> serde_json::Value {
+    let mut elevenlabs = serde_json::json!({
+        "tag_audio_events": false,
+        "no_verbatim": true,
+        "timestamps_granularity": "none",
+        "diarize": false,
+        "use_multi_channel": false
+    });
+    if include_v3_extras && is_elevenlabs_scribe_v3(model) {
+        elevenlabs["language_code"] = serde_json::json!("pt");
+        elevenlabs["secondary_language_codes"] = serde_json::json!(["en"]);
+        elevenlabs["numbers_format"] = serde_json::json!("digits");
+    }
     serde_json::json!({
         "options": {
-            "elevenlabs": {
-                "tag_audio_events": false,
-                "no_verbatim": true,
-                "timestamps_granularity": "none"
-            }
+            "elevenlabs": elevenlabs
         }
     })
 }
@@ -546,15 +561,64 @@ pub async fn transcribe_audio_with_assembly(
     } else {
         &[]
     };
-    let form = build_transcription_form(audio, ext, model, vocabulary_prompt, assembly, keyterms)?;
+    let form = build_transcription_form(
+        audio,
+        ext,
+        model,
+        vocabulary_prompt,
+        assembly,
+        keyterms,
+        true,
+    )?;
     match send_transcription(form, api_key, timeout, audio.len()).await {
         Err(SttFailure::Rejected(message)) if !keyterms.is_empty() => {
             log::warn!(
                 "OpenRouter STT: {} keyterms recusados para {model}; repetindo sem eles: {message}",
                 keyterms.len()
             );
-            let form =
-                build_transcription_form(audio, ext, model, vocabulary_prompt, assembly, &[])?;
+            let form = build_transcription_form(
+                audio,
+                ext,
+                model,
+                vocabulary_prompt,
+                assembly,
+                &[],
+                true,
+            )?;
+            match send_transcription(form, api_key, timeout, audio.len()).await {
+                Err(SttFailure::Rejected(message)) if is_elevenlabs_scribe_v3(model) => {
+                    log::warn!(
+                        "OpenRouter STT: opções extras de Scribe v3 recusadas para {model}; repetindo sem elas: {message}"
+                    );
+                    let form = build_transcription_form(
+                        audio,
+                        ext,
+                        model,
+                        vocabulary_prompt,
+                        assembly,
+                        &[],
+                        false,
+                    )?;
+                    send_transcription(form, api_key, timeout, audio.len())
+                        .await
+                        .map_err(SttFailure::into_message)
+                }
+                result => result.map_err(SttFailure::into_message),
+            }
+        }
+        Err(SttFailure::Rejected(message)) if is_elevenlabs_scribe_v3(model) => {
+            log::warn!(
+                "OpenRouter STT: opções extras de Scribe v3 recusadas para {model}; repetindo sem elas: {message}"
+            );
+            let form = build_transcription_form(
+                audio,
+                ext,
+                model,
+                vocabulary_prompt,
+                assembly,
+                &[],
+                false,
+            )?;
             send_transcription(form, api_key, timeout, audio.len())
                 .await
                 .map_err(SttFailure::into_message)
@@ -570,6 +634,7 @@ fn build_transcription_form(
     vocabulary_prompt: Option<&str>,
     assembly: Option<&AssemblyAiOptions>,
     keyterms: &[String],
+    include_v3_extras: bool,
 ) -> Result<multipart::Form, String> {
     let format = audio_format(ext)?;
     let filename = format!("audio.{format}");
@@ -589,13 +654,14 @@ fn build_transcription_form(
         .map_err(|error| format!("OpenRouter STT: MIME inválido: {error}"))?;
     let is_assembly = is_assemblyai_model(model);
     let is_whisper = model.to_ascii_lowercase().contains("whisper");
+    let is_scribe_v3 = is_elevenlabs_scribe_v3(model);
     let mut form = multipart::Form::new()
         .text("model", model.to_string())
         .part("file", part);
     // Omitting `language` on AssemblyAI and modern multilingual STT models
-    // preserves native pt-BR + English code-switching. Keep `language=pt` only
-    // on Whisper routes where it anchors pt-BR phonetics.
-    if is_whisper {
+    // preserves native pt-BR + English code-switching. Send `language=pt` on
+    // Whisper routes and on ElevenLabs Scribe v3 (paired with secondary "en").
+    if is_whisper || (is_scribe_v3 && include_v3_extras) {
         form = form.text("language", "pt");
     }
     if is_assembly {
@@ -606,7 +672,10 @@ fn build_transcription_form(
             }
         }
     } else if is_elevenlabs_model(model) {
-        form = form.text("provider", elevenlabs_provider_options().to_string());
+        form = form.text(
+            "provider",
+            elevenlabs_provider_options(model, include_v3_extras).to_string(),
+        );
         for term in keyterms {
             form = form.text("keyterms[]", term.clone());
         }
@@ -817,11 +886,39 @@ mod tests {
 
     #[test]
     fn elevenlabs_options_disable_tags_and_fillers() {
-        let value = elevenlabs_provider_options();
-        let options = &value["options"]["elevenlabs"];
-        assert_eq!(options["tag_audio_events"], false);
-        assert_eq!(options["no_verbatim"], true);
+        let v2 = elevenlabs_provider_options("elevenlabs/scribe-v2", true);
+        let options_v2 = &v2["options"]["elevenlabs"];
+        assert_eq!(options_v2["tag_audio_events"], false);
+        assert_eq!(options_v2["no_verbatim"], true);
+        assert_eq!(options_v2["timestamps_granularity"], "none");
+        assert_eq!(options_v2["diarize"], false);
+        assert_eq!(options_v2["use_multi_channel"], false);
+        assert!(options_v2.get("numbers_format").is_none());
+        assert!(options_v2.get("language_code").is_none());
+        assert!(options_v2.get("secondary_language_codes").is_none());
+
+        let v3 = elevenlabs_provider_options("elevenlabs/scribe-v3", true);
+        let options_v3 = &v3["options"]["elevenlabs"];
+        assert_eq!(options_v3["tag_audio_events"], false);
+        assert_eq!(options_v3["no_verbatim"], true);
+        assert_eq!(options_v3["timestamps_granularity"], "none");
+        assert_eq!(options_v3["diarize"], false);
+        assert_eq!(options_v3["use_multi_channel"], false);
+        assert_eq!(options_v3["language_code"], "pt");
+        assert_eq!(
+            options_v3["secondary_language_codes"],
+            serde_json::json!(["en"])
+        );
+        assert_eq!(options_v3["numbers_format"], "digits");
+
+        let v3_fallback = elevenlabs_provider_options("elevenlabs/scribe-v3", false);
+        assert!(v3_fallback["options"]["elevenlabs"]
+            .get("secondary_language_codes")
+            .is_none());
+
         assert!(is_elevenlabs_model(" ElevenLabs/scribe-v2 "));
+        assert!(is_elevenlabs_scribe_v3("ElevenLabs/scribe-v3"));
+        assert!(!is_elevenlabs_scribe_v3("elevenlabs/scribe-v2"));
         assert!(!is_elevenlabs_model("assemblyai/universal-3-6-pro"));
     }
 

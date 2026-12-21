@@ -274,12 +274,16 @@ fn dictation_form(
         .text("tag_audio_events", "false")
         .text("timestamps_granularity", "none")
         .text("diarize", "false")
+        .text("use_multi_channel", "false")
         .text("no_verbatim", "true");
     if pcm {
         form = form.text("file_format", "pcm_s16le_16");
     }
     if model == MODEL_SCRIBE_V3 {
-        form = form.text("numbers_format", "digits");
+        form = form
+            .text("language_code", "pt")
+            .text("secondary_language_codes", "en")
+            .text("numbers_format", "digits");
     }
     for term in keyterms {
         form = form.text("keyterms", term.clone());
@@ -769,8 +773,12 @@ mod tests {
         assert!(headers.to_ascii_lowercase().contains("xi-api-key: el-key"));
         assert_eq!(field(first, "model_id"), vec!["scribe_v3"]);
         assert_eq!(field(first, "file_format"), vec!["pcm_s16le_16"]);
+        assert_eq!(field(first, "language_code"), vec!["pt"]);
+        assert_eq!(field(first, "secondary_language_codes"), vec!["en"]);
         assert_eq!(field(first, "tag_audio_events"), vec!["false"]);
         assert_eq!(field(first, "timestamps_granularity"), vec!["none"]);
+        assert_eq!(field(first, "diarize"), vec!["false"]);
+        assert_eq!(field(first, "use_multi_channel"), vec!["false"]);
         assert_eq!(field(first, "no_verbatim"), vec!["true"]);
         assert_eq!(field(first, "numbers_format"), vec!["digits"]);
         assert_eq!(field(first, "keyterms"), vec!["Sonora", "Tauri"]);
@@ -888,6 +896,11 @@ mod tests {
         let text = String::from_utf8_lossy(&body).to_string();
         assert_eq!(field(&text, "model_id"), vec!["scribe_v3"]);
         assert_eq!(field(&text, "file_format"), vec!["pcm_s16le_16"]);
+        assert_eq!(field(&text, "language_code"), vec!["pt"]);
+        assert_eq!(field(&text, "secondary_language_codes"), vec!["en"]);
+        assert_eq!(field(&text, "numbers_format"), vec!["digits"]);
+        assert_eq!(field(&text, "diarize"), vec!["false"]);
+        assert_eq!(field(&text, "use_multi_channel"), vec!["false"]);
         assert_eq!(field(&text, "no_verbatim"), vec!["true"]);
         assert_eq!(field(&text, "keyterms"), vec!["Sonora"]);
     }
