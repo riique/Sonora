@@ -698,10 +698,11 @@ mod tests {
     #[test]
     fn history_pages_at_ten_and_hundred_thousand_entries() {
         let mut store = Store::default();
+        let template = legacy_entry();
         for count in [10_000, 100_000] {
             let start = std::time::Instant::now();
             for index in store.entries.len()..count {
-                let mut entry = legacy_entry();
+                let mut entry = template.clone();
                 entry.id = format!("synthetic-{index}");
                 store.apply(Event::Upsert {
                     entry: Box::new(entry),

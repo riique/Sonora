@@ -258,7 +258,7 @@ fn redraw_gadget_surface(window: &tauri::WebviewWindow) {
     // invalidates and synchronously paints this window and its WebView child.
     unsafe {
         let redrawn = RedrawWindow(
-            hwnd,
+            Some(hwnd),
             None,
             None,
             RDW_INVALIDATE | RDW_INTERNALPAINT | RDW_UPDATENOW | RDW_ALLCHILDREN,
@@ -295,7 +295,7 @@ fn raise_gadget_topmost(window: &tauri::WebviewWindow) -> Result<(), String> {
     unsafe {
         SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            Some(HWND_TOPMOST),
             0,
             0,
             0,
@@ -731,7 +731,7 @@ fn win32_cursor_inside_pill(hwnd_raw: isize, state: &SharedState) -> bool {
     // it before any further use. These Win32 getters are documented as safe to
     // call from any thread.
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(Some(hwnd)).as_bool() {
             GADGET_HWND.store(0, Ordering::Release);
             return true;
         }
@@ -1369,8 +1369,17 @@ fn spawn_main_thread_heartbeat(app: tauri::AppHandle) {
     });
 }
 
+/// Ensures `rustls` has a process-wide crypto provider (`ring`) installed
+/// before any `reqwest` client is built (shared with `tauri-plugin-updater`).
+pub(crate) fn ensure_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ensure_tls_provider();
     let _instance = match single_instance::acquire() {
         Ok(Some(instance)) => instance,
         Ok(None) => return,

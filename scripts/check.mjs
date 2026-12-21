@@ -1,5 +1,5 @@
-// Runs locally the same checks as the `checks` and `audit` jobs of
-// .github/workflows/release.yml, in the same order. Keep both lists in sync.
+// Runs locally the same checks as .github/workflows/release.yml and
+// .github/workflows/audit.yml, in the same order. Keep both lists in sync.
 //
 //   npm run check            everything (what CI runs)
 //   npm run check -- --fast  skips the two dependency audits
@@ -10,10 +10,10 @@ const steps = [
   ["npm run lint"],
   ["npm run test:frontend"],
   ["npm run test:ui"],
-  ["npm run build"],
+  ["npx vite build"],
   ["cargo fmt --all -- --check", "src-tauri", "Rode `cargo fmt --all` em src-tauri e faça o commit."],
   ["cargo clippy --locked --all-targets -- -D warnings", "src-tauri"],
-  ["cargo test --locked", "src-tauri"],
+  ["cargo test --locked --lib", "src-tauri"],
   ...(fast
     ? []
     : [

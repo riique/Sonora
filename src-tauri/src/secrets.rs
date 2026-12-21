@@ -67,7 +67,7 @@ fn crypt(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
         for index in 0..output.cbData as usize {
             std::ptr::write_volatile(output.pbData.add(index), 0);
         }
-        let _ = LocalFree(HLOCAL(output.pbData.cast()));
+        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
         Ok(value)
     }
 }

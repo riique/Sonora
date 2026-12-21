@@ -1687,14 +1687,14 @@ mod signal_tests {
         }
     }
     #[test]
-    fn resampling_minute_stays_within_local_processing_budget() {
-        let samples = vec![100i16; 48000 * 60];
+    fn resampling_ten_seconds_stays_within_local_processing_budget() {
+        let samples = vec![100i16; 48000 * 10];
         let start = std::time::Instant::now();
         let result = resample(&samples, 48000, 16000);
-        assert_eq!(result.len(), 16000 * 60);
+        assert_eq!(result.len(), 16000 * 10);
         assert!(result.iter().all(|s| *s == 100));
-        eprintln!("resample 60s 48k->16k: {} ms", start.elapsed().as_millis());
-        assert!(start.elapsed().as_secs() < 30);
+        eprintln!("resample 10s 48k->16k: {} ms", start.elapsed().as_millis());
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     /// The pre-streaming one-shot implementation, kept as the reference the

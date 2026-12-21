@@ -66,8 +66,7 @@ test("Transcrição settings remove Google AI Studio, Gemini and Smart Context, 
 
   const modelSelect = host.querySelector<HTMLSelectElement>("#route-model")!;
   const options = [...modelSelect.options].map((o) => o.textContent);
-  expect(options).toContain("AssemblyAI Universal-3.6 Pro");
-  expect(options).toContain("ElevenLabs Scribe v2");
+  expect(options).toContain("ElevenLabs Scribe v3");
   expect(options).toContain("ID customizado do OpenRouter…");
   expect(options.some((label) => label?.toLowerCase().includes("gemini"))).toBe(false);
   expect(options.some((label) => label?.toLowerCase().includes("openai"))).toBe(false);
@@ -96,14 +95,14 @@ test("Transcrição settings remove Google AI Studio, Gemini and Smart Context, 
   expect(lastCall.route.custom_model).toBe("mistralai/voxtral-small-24b-2507");
 });
 
-test("routeSummary formats direct AssemblyAI-STT-3.7, Universal-3.6 Pro, and custom OpenRouter IDs", () => {
+test("routeSummary formats direct AssemblyAI-STT-3.7, OpenRouter Scribe v3, and custom OpenRouter IDs", () => {
   expect(
     routeSummary({ provider: "assemblyai", model: "assemblyai-stt-3-7", use_custom_model: false, custom_model: "" }),
   ).toBe("AssemblyAI-STT-3.7 via AssemblyAI");
   expect(
-    routeSummary({ provider: "open-router", model: "assemblyai-universal-3-6-pro", use_custom_model: false, custom_model: "" }),
-  ).toBe("AssemblyAI Universal-3.6 Pro via OpenRouter");
+    routeSummary({ provider: "open-router", model: "elevenlabs-scribe-v3", use_custom_model: false, custom_model: "" }),
+  ).toBe("ElevenLabs Scribe v3 via OpenRouter");
   expect(
-    routeSummary({ provider: "open-router", model: "assemblyai-universal-3-6-pro", use_custom_model: true, custom_model: "openai/whisper-large-v3" }),
+    routeSummary({ provider: "open-router", model: "elevenlabs-scribe-v3", use_custom_model: true, custom_model: "openai/whisper-large-v3" }),
   ).toBe("openai/whisper-large-v3 via OpenRouter");
 });

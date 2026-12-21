@@ -1,0 +1,43 @@
+name: Audit
+# Dependency vulnerability audit (npm audit + cargo audit).
+# Runs daily (blocking on schedule so advisories notify) and whenever lockfiles
+# change in a push or pull request (non-blocking on push/PR since advisories can
+# be published unrelated to the change).
+on:
+  push:
+    paths:
+      - 'package-lock.json'
+      - 'src-tauri/Cargo.lock'
+  pull_request:
+    paths:
+      - 'package-lock.json'
+      - 'src-tauri/Cargo.lock'
+  schedule:
+    - cron: '0 11 * * *'
+  workflow_dispatch:
+concurrency:
+  group: audit-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+permissions:
+  contents: read
+jobs:
+  audit:
+    # Linux: only reads the lockfiles, and install-action works here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ github.event_name != 'schedule' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - run: npm audit --audit-level=moderate
+      # Prebuilt binary: compiling cargo-audit from source took ~6 minutes.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        if: success() || failure()
+        with:
+          tool: cargo-audit@0.22.2
+      # Runs even when npm audit failed, so both reports show up.
+      - run: cargo audit
+        if: success() || failure()
+        working-directory: src-tauri

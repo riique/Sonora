@@ -26,6 +26,7 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
     if let Some(client) = HTTP_CLIENT.get() {
         return Ok(client);
     }
+    crate::ensure_tls_provider();
     let client = reqwest::Client::builder()
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(60))

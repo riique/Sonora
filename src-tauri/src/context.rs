@@ -490,8 +490,7 @@ fn capture_platform_metadata(preferences: &ContextPreferences) -> ContextSnapsho
 unsafe fn capture_uia_text(
     max_chars: usize,
 ) -> Result<(bool, Option<String>, Option<String>), String> {
-    use windows::core::Interface;
-    use windows::Win32::Foundation::BOOL;
+    use windows::core::{Interface, BOOL};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,

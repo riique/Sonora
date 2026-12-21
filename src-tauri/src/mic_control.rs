@@ -35,7 +35,6 @@
 /// no-op returning `false`.
 #[cfg(target_os = "windows")]
 pub fn ensure_mic_unmuted() -> bool {
-    use windows::Win32::Foundation::BOOL;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
@@ -103,7 +102,7 @@ pub fn ensure_mic_unmuted() -> bool {
             // Some devices (notably certain Logitech headsets) do not report
             // their mute state through IAudioEndpointVolume::GetMute but the
             // SetMute call still clears the underlying mute flag.
-            match unsafe { volume.SetMute(BOOL::from(false), std::ptr::null()) } {
+            match unsafe { volume.SetMute(false, std::ptr::null()) } {
                 Ok(()) => {
                     log::info!("mic_control: [{}] SetMute(FALSE) succeeded", device_id);
                 }
@@ -132,7 +131,7 @@ pub fn ensure_mic_unmuted() -> bool {
             let muted = unsafe { volume.GetMute()? };
             if muted.as_bool() {
                 log::info!("mic_control: default endpoint was still muted — force-unmuting");
-                unsafe { volume.SetMute(BOOL::from(false), std::ptr::null())? };
+                unsafe { volume.SetMute(false, std::ptr::null())? };
                 any_was_muted = true;
             }
         }
