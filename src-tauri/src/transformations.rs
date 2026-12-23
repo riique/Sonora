@@ -52,6 +52,11 @@ pub fn apply_backtrack(text: &str, level: FormattingLevel) -> TransformationOutc
         return unchanged(text);
     }
 
+    // The correction replaces something just said, so only the sentence it
+    // interrupts may change. Everything before it is kept as spoken.
+    let sentence = last_sentence_start(before);
+    let (kept, before) = before.split_at(sentence);
+
     let relation_words = ["para ", "às ", "as ", "a ", "no ", "na ", "com ", "em "];
     let correction_lower = correction.to_lowercase();
     if let Some(relation) = relation_words
@@ -61,9 +66,11 @@ pub fn apply_backtrack(text: &str, level: FormattingLevel) -> TransformationOutc
         // `lowercase_aligned` succeeded for the whole text, so offsets in the
         // lowercase copy of `before` are valid in `before` too.
         let before_lower = before.to_lowercase();
-        if let Some(relation_position) = rfind_word(&before_lower, relation) {
+        if let Some(relation_position) = rfind_word(&before_lower, relation)
+            .filter(|position| before[*position..].split_whitespace().count() <= MAX_REPLACED_WORDS)
+        {
             let prefix = before[..relation_position].trim_end();
-            let output = format!("{} {}", prefix, correction).trim().to_string();
+            let output = format!("{kept}{prefix} {correction}").trim().to_string();
             return changed(output, "backtrack_explicit_correction");
         }
     }
@@ -79,12 +86,30 @@ pub fn apply_backtrack(text: &str, level: FormattingLevel) -> TransformationOutc
             && matches!(first_word.to_lowercase().as_str(), "usa" | "use" | "usar")
         {
             return changed(
-                format!("{first_word} {target}"),
+                format!("{kept}{first_word} {target}"),
                 "backtrack_explicit_replacement",
             );
         }
     }
     unchanged(text)
+}
+
+/// A spoken correction swaps a short phrase; a longer match is ordinary speech.
+const MAX_REPLACED_WORDS: usize = 6;
+
+/// Byte offset where the last sentence of `text` starts.
+fn last_sentence_start(text: &str) -> usize {
+    let mut start = 0;
+    let mut ended = false;
+    for (index, character) in text.char_indices() {
+        if character == '\n' {
+            start = index + 1;
+        } else if ended && character.is_whitespace() {
+            start = index + character.len_utf8();
+        }
+        ended = matches!(character, '.' | '!' | '?' | '…');
+    }
+    start
 }
 
 pub fn apply_smart_formatting(
@@ -492,6 +517,34 @@ mod tests {
         assert_eq!(
             apply_backtrack("marca para duas, não, para três", FormattingLevel::Smart).text,
             "marca para três"
+        );
+    }
+
+    #[test]
+    fn backtrack_never_reaches_previous_sentences() {
+        for input in [
+            "Moro em Recife. Gosto muito daqui. Amanhã vou viajar, quer dizer, em janeiro.",
+            "Mandei o relatório para a Ana. O cliente aprovou tudo. Falta só o contrato, quer dizer, para mim está ótimo.",
+            "Conversei com o Pedro ontem. Ele aceitou a proposta. O prazo é curto, não, com certeza dá tempo.",
+            "Mandei para a Ana ontem à noite aquele relatório enorme, quer dizer, para mim está ótimo.",
+        ] {
+            assert_eq!(apply_backtrack(input, FormattingLevel::Smart).text, input);
+        }
+        assert_eq!(
+            apply_backtrack(
+                "Bom dia. Tudo bem? Marca para duas, não, para três.",
+                FormattingLevel::Smart
+            )
+            .text,
+            "Bom dia. Tudo bem? Marca para três."
+        );
+        assert_eq!(
+            apply_backtrack(
+                "Combinado. Usa Gemini... não, deixa no Whisper",
+                FormattingLevel::Smart
+            )
+            .text,
+            "Combinado. Usa Whisper"
         );
     }
 

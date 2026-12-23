@@ -994,11 +994,9 @@ fn write_day_contributions(
     }
     if contributions.is_empty() {
         _store.daily.remove(day);
-        if path.exists() {
-            fs::remove_file(path).map_err(|error| error.to_string())?;
-        }
-        if aggregate_path.exists() {
-            fs::remove_file(aggregate_path).map_err(|error| error.to_string())?;
+        for file in [&path, &aggregate_path] {
+            crate::audio_store::remove_if_present(file)?;
+            crate::audio_store::remove_if_present(&file.with_extension("bak"))?;
         }
         return Ok(());
     }
@@ -1087,7 +1085,7 @@ fn clear_day_buckets() -> Result<(), String> {
         if path.is_file()
             && path
                 .extension()
-                .is_some_and(|extension| extension == "json")
+                .is_some_and(|extension| extension == "json" || extension == "bak")
         {
             fs::remove_file(path).map_err(|error| error.to_string())?;
         }
@@ -1534,8 +1532,10 @@ fn decode_pcm16_wav(bytes: &[u8]) -> Result<(Vec<i16>, u32), String> {
     let data = data.ok_or_else(|| "WAV data chunk missing".to_string())?;
     if channels == 1 {
         return Ok((
-            data.chunks_exact(2)
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            data.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| i16::from_le_bytes(*pair))
                 .collect(),
             sample_rate,
         ));
@@ -1545,8 +1545,10 @@ fn decode_pcm16_wav(bytes: &[u8]) -> Result<(Vec<i16>, u32), String> {
         .chunks_exact(frame_bytes)
         .map(|frame| {
             let sum: i64 = frame
-                .chunks_exact(2)
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as i64)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| i16::from_le_bytes(*pair) as i64)
                 .sum();
             (sum / channels as i64) as i16
         })

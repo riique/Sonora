@@ -538,15 +538,18 @@ pub struct AppState {
     /// Set when the current recording was started by the voice-command shortcut:
     /// the transcript becomes an instruction applied to this selection.
     pub command_request: Mutex<Option<CommandRequest>>,
+    /// Whether the voice-command shortcut is physically held.
+    pub command_key_down: std::sync::atomic::AtomicBool,
+    /// A voice command is reading the selection and has not started recording.
+    pub command_starting: std::sync::atomic::AtomicBool,
+    /// Shortcuts another program already owns, shown in the main window.
+    pub shortcut_errors: Mutex<Vec<String>>,
     /// Failure journal handed from provider orchestration to history when a
     /// top-level Result must remain backward-compatible with `String` errors.
     pub pending_failed_pipeline_run: Mutex<Option<crate::pipeline_run::PipelineRun>>,
-    groq_key_cursor: Arc<AtomicUsize>,
-    deepgram_key_cursor: Arc<AtomicUsize>,
     openrouter_key_cursor: Arc<AtomicUsize>,
     assemblyai_key_cursor: Arc<AtomicUsize>,
     elevenlabs_key_cursor: Arc<AtomicUsize>,
-    meta_key_cursor: Arc<AtomicUsize>,
 }
 
 impl AppState {
@@ -585,13 +588,13 @@ impl AppState {
             recording_session: Mutex::new(None),
             features: RwLock::new(crate::assist::FeatureSettings::default()),
             command_request: Mutex::new(None),
+            command_key_down: std::sync::atomic::AtomicBool::new(false),
+            command_starting: std::sync::atomic::AtomicBool::new(false),
+            shortcut_errors: Mutex::new(Vec::new()),
             pending_failed_pipeline_run: Mutex::new(None),
-            groq_key_cursor: Arc::new(AtomicUsize::new(0)),
-            deepgram_key_cursor: Arc::new(AtomicUsize::new(0)),
             openrouter_key_cursor: Arc::new(AtomicUsize::new(0)),
             assemblyai_key_cursor: Arc::new(AtomicUsize::new(0)),
             elevenlabs_key_cursor: Arc::new(AtomicUsize::new(0)),
-            meta_key_cursor: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -601,10 +604,6 @@ impl AppState {
         }
         let index = cursor.fetch_add(1, Ordering::Relaxed) % keys.len();
         Some(keys[index].clone())
-    }
-
-    pub fn next_groq_key(&self) -> Option<String> {
-        Self::next_key(&self.api_keys.read().groq, &self.groq_key_cursor)
     }
 
     pub fn next_openrouter_key(&self) -> Option<String> {
@@ -632,12 +631,9 @@ impl AppState {
     pub fn pipeline_snapshot(&self) -> Arc<Self> {
         let _config = CONFIG_LOCK.lock();
         let mut snapshot = Self::new();
-        snapshot.groq_key_cursor = self.groq_key_cursor.clone();
-        snapshot.deepgram_key_cursor = self.deepgram_key_cursor.clone();
         snapshot.openrouter_key_cursor = self.openrouter_key_cursor.clone();
         snapshot.assemblyai_key_cursor = self.assemblyai_key_cursor.clone();
         snapshot.elevenlabs_key_cursor = self.elevenlabs_key_cursor.clone();
-        snapshot.meta_key_cursor = self.meta_key_cursor.clone();
         snapshot.operations = self.operations.clone();
         *snapshot.api_keys.write() = self.api_keys.read().clone();
         *snapshot.app_handle.write() = self.app_handle.read().clone();
@@ -646,10 +642,6 @@ impl AppState {
         *snapshot.features.write() = self.features.read().clone();
         *snapshot.recording_session.lock() = self.recording_session.lock().clone();
         Arc::new(snapshot)
-    }
-
-    pub fn next_meta_key(&self) -> Option<String> {
-        Self::next_key(&self.api_keys.read().meta, &self.meta_key_cursor)
     }
 
     /// Convenience helper used by the panic shortcut and the toggle
@@ -753,6 +745,16 @@ impl AppState {
         true
     }
 
+    /// Ends the active recording for transcription, or returns `None` when
+    /// there is none. Unlike the toggle, it can never start a new one.
+    pub(crate) fn request_recording_stop(&self) -> Option<RecordingStatus> {
+        let status = self.recording_lifecycle.lock().request_stop();
+        if status.is_some() {
+            self.set_recording(false);
+        }
+        status
+    }
+
     pub(crate) fn finish_recording_stop(&self, generation: u64) -> RecordingStatus {
         self.set_recording(false);
         self.recording_lifecycle.lock().finish_stop(generation)
@@ -797,13 +799,6 @@ impl AppState {
     /// is cancelled (to free the allocated capacity).
     pub fn clear_audio_buffer(&self) {
         self.audio_buffer.lock().clear();
-    }
-
-    /// Takes ownership of the accumulated samples, leaving an empty
-    /// buffer in place. Used when finalising a WAV file so the state
-    /// is ready for the next session.
-    pub fn drain_audio_buffer(&self) -> Vec<i16> {
-        std::mem::take(&mut *self.audio_buffer.lock())
     }
 
     /// Computes a normalised loudness level (0.0..=1.0) over the most recent
@@ -871,9 +866,6 @@ pub mod event_names {
     /// Emitted on every poll tick while recording with a normalised loudness
     /// level (`f32` in 0.0..=1.0) so the gadget can animate its live waveform.
     pub const AUDIO_LEVEL: &str = "audio-level";
-    /// Emitted when the gadget compact-mode preference changes. Payload is the
-    /// new `bool` value.
-    pub const COMPACT_MODE_CHANGED: &str = "compact-mode-changed";
     pub const WIDGET_PREFERENCES_CHANGED: &str = "widget-preferences-changed";
 }
 

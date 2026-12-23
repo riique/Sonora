@@ -8,8 +8,29 @@
 //! mismatch and can relaunch the app with the `runas` verb.
 
 /// Argument passed to the elevated child so it waits for the parent to
-/// release the single-instance mutex instead of exiting immediately.
-pub const ELEVATED_RELAUNCH_ARG: &str = "--elevated-relaunch";
+/// release the single-instance mutex instead of exiting immediately. Carries
+/// the launch time: the updater restarts Sonora with the arguments it had, and
+/// a stale one must not stop the new version from elevating itself.
+const ELEVATED_RELAUNCH_ARG: &str = "--elevated-relaunch";
+const RELAUNCH_FRESH_SECS: u64 = 120;
+
+fn now_secs() -> u64 {
+    crate::pipeline_run::epoch_ms() / 1000
+}
+
+fn is_fresh_relaunch(mut args: impl Iterator<Item = String>, now: u64) -> bool {
+    args.any(|arg| {
+        arg.strip_prefix(ELEVATED_RELAUNCH_ARG)
+            .and_then(|rest| rest.strip_prefix('='))
+            .and_then(|time| time.parse::<u64>().ok())
+            .is_some_and(|time| now.abs_diff(time) <= RELAUNCH_FRESH_SECS)
+    })
+}
+
+/// Whether this process was just started by [`restart_elevated`].
+pub fn just_relaunched() -> bool {
+    is_fresh_relaunch(std::env::args(), now_secs())
+}
 
 #[cfg(windows)]
 mod imp {
@@ -109,7 +130,11 @@ mod imp {
             Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
         };
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut args = vec![super::ELEVATED_RELAUNCH_ARG.to_string()];
+        let mut args = vec![format!(
+            "{}={}",
+            super::ELEVATED_RELAUNCH_ARG,
+            super::now_secs()
+        )];
         if std::env::args().any(|arg| arg == "--autostart") {
             args.push("--autostart".into());
         }
@@ -160,8 +185,213 @@ pub fn restart_elevated() -> Result<(), String> {
     std::process::exit(0);
 }
 
+/// The elevated logon task must not run a program that a non-elevated process
+/// can replace, and the per-user install folder is writable by the user. The
+/// task therefore runs a copy kept in Program Files, refreshed only by an
+/// instance the user elevated.
+#[cfg(windows)]
+mod protected {
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use std::path::{Path, PathBuf};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            GetFinalPathNameByHandleW, MoveFileExW, FILE_SHARE_READ, MOVEFILE_DELAY_UNTIL_REBOOT,
+            VOLUME_NAME_NT,
+        },
+        System::{
+            Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW, ProcessStatus::GetMappedFileNameW,
+            SystemInformation::GetSystemDirectoryW, Threading::GetCurrentProcess,
+        },
+        UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+
+    const FOLDER: &str = "Sonora Autostart";
+    const SOURCE_FILE: &str = "installed-at.txt";
+
+    /// Asked to Windows directly: environment variables can be changed by the user.
+    fn program_files() -> Result<PathBuf, String> {
+        unsafe {
+            let raw = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
+                .map_err(|e| e.to_string())?;
+            let path = std::ffi::OsString::from_wide(raw.as_wide()).into();
+            CoTaskMemFree(Some(raw.0.cast()));
+            Ok(path)
+        }
+    }
+
+    /// Full path of a Windows tool, never resolved through `PATH` or the
+    /// application folder.
+    pub fn system_tool(name: &str) -> PathBuf {
+        let mut buffer = [0_u16; 260];
+        let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+        PathBuf::from(std::ffi::OsString::from_wide(
+            &buffer[..length.min(buffer.len())],
+        ))
+        .join(name)
+    }
+
+    pub fn folder() -> Result<PathBuf, String> {
+        Ok(program_files()?.join(FOLDER))
+    }
+
+    fn is_inside(path: &Path, folder: &Path) -> bool {
+        let normalize = |path: &Path| {
+            path.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_lowercase()
+        };
+        Path::new(&normalize(path)).starts_with(normalize(folder))
+    }
+
+    /// Reads the program this process is running. Renaming the running file
+    /// and planting another in its place is detected, and the open handle
+    /// keeps the file from being swapped while it is read.
+    pub fn own_image() -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let path = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        let mut opened = vec![0_u16; 32_768];
+        let mut running = vec![0_u16; 32_768];
+        let (opened_len, running_len) = unsafe {
+            let module = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+            (
+                GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut opened, VOLUME_NAME_NT)
+                    as usize,
+                GetMappedFileNameW(GetCurrentProcess(), module.0, &mut running) as usize,
+            )
+        };
+        let text = |buffer: &[u16], length: usize| {
+            String::from_utf16_lossy(&buffer[..length.min(buffer.len())]).to_lowercase()
+        };
+        if opened_len == 0 || text(&opened, opened_len) != text(&running, running_len) {
+            return Err("O executável do Sonora mudou enquanto ele estava aberto. Feche e abra o Sonora de novo.".into());
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        Ok(bytes)
+    }
+
+    /// Installs (or refreshes) the protected copy and returns its path.
+    pub fn install_copy() -> Result<PathBuf, String> {
+        let current = std::env::current_exe().map_err(|e| e.to_string())?;
+        if is_inside(&current, &program_files()?) {
+            return Ok(current);
+        }
+        let bytes = own_image()?;
+        let folder = folder()?;
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let target = folder.join("sonora.exe");
+        if std::fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+            let fresh = folder.join("sonora.new.exe");
+            std::fs::write(&fresh, &bytes).map_err(|e| e.to_string())?;
+            if std::fs::rename(&fresh, &target).is_err() {
+                // A copy that is still closing can be renamed, not replaced.
+                let old = folder.join(format!("sonora.old-{}.exe", super::now_secs()));
+                std::fs::rename(&target, &old).map_err(|e| e.to_string())?;
+                std::fs::rename(&fresh, &target).map_err(|e| e.to_string())?;
+                delete_at_reboot(&old);
+            }
+        }
+        std::fs::write(
+            folder.join(SOURCE_FILE),
+            current.to_string_lossy().as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(target)
+    }
+
+    fn delete_at_reboot(path: &Path) {
+        let path = windows::core::HSTRING::from(path.as_os_str());
+        let _ = unsafe { MoveFileExW(&path, None, MOVEFILE_DELAY_UNTIL_REBOOT) };
+    }
+
+    /// Removes the protected copy; a running one goes away at the next reboot.
+    pub fn remove_copy() {
+        let Ok(folder) = folder() else { return };
+        for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if std::fs::remove_file(file.path()).is_err() {
+                delete_at_reboot(&file.path());
+            }
+        }
+        if std::fs::remove_dir(&folder).is_err() && folder.exists() {
+            delete_at_reboot(&folder);
+        }
+    }
+
+    /// The installation the protected copy came from; `None` when this process
+    /// is not that copy.
+    pub fn source_of_running_copy() -> Option<PathBuf> {
+        let current = std::env::current_exe().ok()?;
+        let folder = folder().ok()?;
+        if !is_inside(&current, &folder) {
+            return None;
+        }
+        let source = std::fs::read_to_string(folder.join(SOURCE_FILE)).ok()?;
+        Some(PathBuf::from(source.trim()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn own_image_is_the_running_program() {
+            let bytes = own_image().unwrap();
+            assert_eq!(&bytes[..2], b"MZ");
+            assert_eq!(
+                bytes.len() as u64,
+                std::fs::metadata(std::env::current_exe().unwrap())
+                    .unwrap()
+                    .len()
+            );
+        }
+
+        #[test]
+        fn protected_locations_come_from_windows() {
+            let folder = folder().unwrap();
+            assert!(folder.is_absolute() && folder.ends_with(FOLDER));
+            assert!(system_tool("schtasks.exe").is_file());
+            assert!(is_inside(&folder.join("sonora.exe"), &folder));
+            assert!(!is_inside(
+                &folder
+                    .with_file_name("Sonora Autostart Falso")
+                    .join("a.exe"),
+                &folder
+            ));
+        }
+    }
+}
+
+/// The scheduled copy outlives an uninstall. When the installation it came
+/// from is gone, removes the task and the copy; the caller must then exit.
+#[cfg(windows)]
+pub fn retire_orphaned_copy() -> bool {
+    match protected::source_of_running_copy() {
+        Some(source) if current_process_elevated() && !source.exists() => {
+            log::info!("autostart: installation removed, retiring the scheduled copy");
+            if let Err(error) = autostart::delete_task() {
+                log::warn!("autostart: {error}");
+            }
+            protected::remove_copy();
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn retire_orphaned_copy() -> bool {
+    false
+}
+
 #[cfg(windows)]
 mod autostart {
+    use super::protected;
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -170,7 +400,7 @@ mod autostart {
     const TASK_NAME: &str = "Sonora";
 
     fn hidden_command(program: &str, args: &[&str]) -> std::process::Command {
-        let mut cmd = std::process::Command::new(program);
+        let mut cmd = std::process::Command::new(protected::system_tool(program));
         cmd.args(args);
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
@@ -239,20 +469,20 @@ mod autostart {
     }
 
     fn has_run_key() -> Result<bool, String> {
-        let output = hidden_command("reg", &["query", RUN_KEY, "/v", VALUE_NAME])
+        let output = hidden_command("reg.exe", &["query", RUN_KEY, "/v", VALUE_NAME])
             .output()
             .map_err(|e| e.to_string())?;
         Ok(output.status.success())
     }
 
     fn delete_run_key() {
-        let _ = hidden_command("reg", &["delete", RUN_KEY, "/v", VALUE_NAME, "/f"]).output();
+        let _ = hidden_command("reg.exe", &["delete", RUN_KEY, "/v", VALUE_NAME, "/f"]).output();
     }
 
     fn set_run_key(exe_path: &str) -> Result<(), String> {
         let val = format!("\"{exe_path}\" --autostart");
         let status = hidden_command(
-            "reg",
+            "reg.exe",
             &[
                 "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &val, "/f",
             ],
@@ -267,46 +497,44 @@ mod autostart {
     }
 
     fn has_task() -> Result<bool, String> {
-        let output = hidden_command("schtasks", &["/Query", "/TN", TASK_NAME])
+        let output = hidden_command("schtasks.exe", &["/Query", "/TN", TASK_NAME])
             .output()
             .map_err(|e| e.to_string())?;
         Ok(output.status.success())
     }
 
-    fn delete_task() -> Result<(), String> {
+    pub(super) fn delete_task() -> Result<(), String> {
         if !has_task().unwrap_or(false) {
             return Ok(());
         }
-        let status = hidden_command("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"])
+        let status = hidden_command("schtasks.exe", &["/Delete", "/TN", TASK_NAME, "/F"])
             .status()
             .map_err(|e| e.to_string())?;
         if status.success() {
             Ok(())
         } else {
-            Err("Falha ao remover a tarefa agendada de inicialização.".into())
+            Err("Falha ao remover a tarefa agendada de inicialização. Abra o Sonora como administrador e tente de novo.".into())
         }
     }
 
-    fn create_elevated_task(exe_path: &str) -> Result<(), String> {
+    fn create_elevated_task() -> Result<(), String> {
         if !super::current_process_elevated() {
             return Err(
                 "Abra o Sonora como administrador para configurar a inicialização direta sem aviso do Windows."
                     .into(),
             );
         }
-        let xml_path = std::env::temp_dir().join(format!(
-            "sonora-autostart-{}-{}.xml",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let xml_bytes = encode_utf16le_bom(&task_xml(exe_path));
+        let exe_path = protected::install_copy()?;
+        // Next to the copy, not in %TEMP%: another process must not be able to
+        // change what the elevated task will run.
+        let folder = protected::folder()?;
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let xml_path = folder.join("autostart.xml");
+        let xml_bytes = encode_utf16le_bom(&task_xml(&exe_path.to_string_lossy()));
         std::fs::write(&xml_path, xml_bytes).map_err(|e| e.to_string())?;
         let xml_path_str = xml_path.to_string_lossy().into_owned();
         let output = hidden_command(
-            "schtasks",
+            "schtasks.exe",
             &["/Create", "/TN", TASK_NAME, "/XML", &xml_path_str, "/F"],
         )
         .output();
@@ -331,24 +559,36 @@ mod autostart {
         Ok(has_task().unwrap_or(false) || has_run_key()?)
     }
 
+    /// The program the user installed, also when running the protected copy.
+    fn installed_exe() -> Result<String, String> {
+        let exe = match protected::source_of_running_copy().filter(|source| source.is_file()) {
+            Some(source) => source,
+            None => std::env::current_exe()
+                .map_err(|e| format!("Não foi possível obter o caminho do executável: {e}"))?,
+        };
+        Ok(exe.to_string_lossy().into_owned())
+    }
+
+    fn remove_elevated_start() -> Result<(), String> {
+        delete_task()?;
+        if super::current_process_elevated() {
+            protected::remove_copy();
+        }
+        Ok(())
+    }
+
     pub fn set_autostart(enabled: bool) -> Result<(), String> {
         if !enabled {
             delete_run_key();
-            return delete_task();
+            return remove_elevated_start();
         }
-
-        let exe_path = std::env::current_exe()
-            .map_err(|e| format!("Não foi possível obter o caminho do executável: {e}"))?;
-        let exe_path_str = exe_path.to_string_lossy();
-
         if crate::settings::load_run_as_admin() {
-            create_elevated_task(&exe_path_str)?;
+            create_elevated_task()?;
             delete_run_key();
             Ok(())
         } else {
-            set_run_key(&exe_path_str)?;
-            let _ = delete_task();
-            Ok(())
+            set_run_key(&installed_exe()?)?;
+            remove_elevated_start()
         }
     }
 
@@ -361,21 +601,17 @@ mod autostart {
             return Ok(());
         }
 
-        let exe_path = std::env::current_exe()
-            .map_err(|e| format!("Não foi possível obter o caminho do executável: {e}"))?;
-        let exe_path_str = exe_path.to_string_lossy();
-
         if crate::settings::load_run_as_admin() {
             if super::current_process_elevated() {
-                create_elevated_task(&exe_path_str)?;
+                create_elevated_task()?;
                 if run_exists {
                     delete_run_key();
                     log::info!("autostart: migrated Run key to elevated scheduled task");
                 }
             }
         } else if task_exists {
-            set_run_key(&exe_path_str)?;
-            let _ = delete_task();
+            set_run_key(&installed_exe()?)?;
+            remove_elevated_start()?;
             log::info!("autostart: migrated elevated scheduled task back to Run key");
         }
 
@@ -419,5 +655,19 @@ mod tests {
             escape_xml("a&b<c>d\"e'f"),
             "a&amp;b&lt;c&gt;d&quot;e&apos;f"
         );
+    }
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::*;
+
+    #[test]
+    fn stale_relaunch_argument_from_the_updater_is_ignored() {
+        let args = |value: &str| vec!["sonora.exe".to_string(), value.to_string()].into_iter();
+        assert!(is_fresh_relaunch(args("--elevated-relaunch=1000"), 1005));
+        assert!(!is_fresh_relaunch(args("--elevated-relaunch=1000"), 90_000));
+        assert!(!is_fresh_relaunch(args("--elevated-relaunch"), 1005));
+        assert!(!is_fresh_relaunch(args("--autostart"), 1005));
     }
 }

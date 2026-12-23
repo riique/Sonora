@@ -17,6 +17,11 @@ nul
 *.log
 .sonora-release/
 
+# Signing keys: whoever has the updater key can publish updates to every user
+*.key
+*.pem
+*.pfx
+
 # Environment and editor files
 .env
 .env.*

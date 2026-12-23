@@ -30,7 +30,7 @@ O aplicativo combina uma interface desktop local de gerenciamento com um gadget 
 
 - Aplicativo desktop Tauri 2 com frontend React 18/TypeScript e backend Rust.
 - Captura de microfone, nível de áudio real, upload de arquivos, histórico, edição, cópia, retranscrição, retry, avaliação de pronúncia e revelação de áudio no Explorer.
-- Pipelines de produto com OpenRouter/Groq Whisper e Google Gemini, além de caminhos legados e experimentais preservados sob divulgação progressiva.
+- Transcrição por AssemblyAI, ElevenLabs ou OpenRouter, com Whisper como reserva automática.
 - Providers e múltiplas chaves de API permanecem configuráveis e mascarados na interface; nenhum segredo pode aparecer em logs, screenshots ou documentação.
 - Vocabulário estruturado preserva grafia, variações faladas, categoria, literalidade e estado ativo.
 - Gadget deve preservar hotkeys globais, always-on-top, foco, posicionamento e recuperação de falha disponíveis na arquitetura real.

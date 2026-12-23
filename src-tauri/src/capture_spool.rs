@@ -6,13 +6,25 @@ use std::{
     sync::mpsc::{sync_channel, SyncSender},
     thread::JoinHandle,
 };
+/// Recordings stop and are transcribed when they reach this length.
 pub const MAX_CAPTURE_SECONDS: u64 = 15 * 60;
+/// Room for the pre-roll and the stop itself, so the writer never refuses
+/// audio before the recording is ended normally.
+const WRITER_SLACK_SECONDS: u64 = 15;
+/// Blocks queued while the disk stalls (~10 s at the usual 10 ms per block).
+const QUEUE_BLOCKS: usize = 1024;
 /// Receives every block after it reached the disk, on the spool's worker
 /// thread (never the audio callback).
 pub type Tee = Box<dyn FnMut(&[i16]) + Send>;
 pub struct CaptureSpool {
+    path: PathBuf,
     sender: Option<SyncSender<Vec<i16>>>,
-    worker: Option<JoinHandle<Result<PathBuf, String>>>,
+    worker: Option<JoinHandle<Result<Finished, String>>>,
+}
+/// A finished recording and its 16 kHz version, resampled while it was spoken.
+pub struct Finished {
+    pub path: PathBuf,
+    pub resampled: Vec<i16>,
 }
 impl CaptureSpool {
     pub fn start(directory: PathBuf, id: &str, rate: u32) -> Result<Self, String> {
@@ -37,8 +49,12 @@ impl CaptureSpool {
         file.write_all(&header(rate, 0))
             .and_then(|_| file.sync_all())
             .map_err(|e| e.to_string())?;
-        let (sender, receiver) = sync_channel::<Vec<i16>>(64);
+        let (sender, receiver) = sync_channel::<Vec<i16>>(QUEUE_BLOCKS);
+        let recording = path.clone();
         let worker = std::thread::spawn(move || {
+            let mut resampler =
+                crate::audio::Resampler::new(rate, crate::audio::TARGET_SAMPLE_RATE);
+            let mut resampled = Vec::new();
             let mut bytes = 0u32;
             let mut synced = std::time::Instant::now();
             for samples in receiver {
@@ -46,7 +62,9 @@ impl CaptureSpool {
                 bytes = bytes
                     .checked_add(data.len() as u32)
                     .ok_or("Áudio excede o limite")?;
-                if u64::from(bytes) > u64::from(rate) * MAX_CAPTURE_SECONDS * 2 {
+                if u64::from(bytes)
+                    > u64::from(rate) * (MAX_CAPTURE_SECONDS + WRITER_SLACK_SECONDS) * 2
+                {
                     return Err("Limite de 15 minutos atingido; áudio preservado".into());
                 }
                 file.seek(SeekFrom::End(0))
@@ -62,11 +80,16 @@ impl CaptureSpool {
                 if let Some(tee) = tee.as_mut() {
                     tee(&samples);
                 }
+                resampled.extend(resampler.push(&samples));
             }
+            // Closing the tee lets a live upload finish without waiting for the tail.
+            drop(tee);
             file.sync_all().map_err(|e| e.to_string())?;
-            Ok(path)
+            resampled.extend(resampler.finish());
+            Ok(Finished { path, resampled })
         });
         Ok(Self {
+            path: recording,
             sender: Some(sender),
             worker: Some(worker),
         })
@@ -83,7 +106,10 @@ impl CaptureSpool {
                 "O armazenamento não acompanhou a captura. Áudio parcial preservado.".into()
             })
     }
-    pub fn finish(mut self) -> Result<PathBuf, String> {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+    pub fn finish(mut self) -> Result<Finished, String> {
         self.sender.take();
         self.worker
             .take()
@@ -132,8 +158,10 @@ pub fn read_pcm(path: &std::path::Path) -> Result<Vec<i16>, String> {
     }
     // A crash may leave a stale length; complete PCM frames after the header remain recoverable.
     Ok(bytes[44..]
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk))
         .collect())
 }
 #[cfg(test)]
@@ -146,7 +174,8 @@ mod tests {
         spool.push(&[1, -2, 300]).unwrap();
         spool.push(&[-100]).unwrap();
         let file = spool.finish().unwrap();
-        assert_eq!(read_pcm(&file).unwrap(), vec![1, -2, 300, -100]);
+        assert_eq!(read_pcm(&file.path).unwrap(), vec![1, -2, 300, -100]);
+        assert_eq!(file.resampled, vec![1, -2, 300, -100]);
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]
@@ -168,7 +197,24 @@ mod tests {
         spool.push(&[7]).unwrap();
         let file = spool.finish().unwrap();
         assert_eq!(*seen.lock().unwrap(), vec![5, 6, 7]);
-        assert_eq!(read_pcm(&file).unwrap(), vec![5, 6, 7]);
+        assert_eq!(read_pcm(&file.path).unwrap(), vec![5, 6, 7]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn resampling_while_recording_matches_the_one_shot_result() {
+        let directory =
+            std::env::temp_dir().join(format!("sonora-spool-rate-{}", std::process::id()));
+        let samples: Vec<i16> = (0..48_000)
+            .map(|i| ((i as f64 * 0.05).sin() * 9_000.0) as i16)
+            .collect();
+        let spool = CaptureSpool::start(directory.clone(), "rate", 48_000).unwrap();
+        for block in samples.chunks(480) {
+            spool.push(block).unwrap();
+        }
+        assert_eq!(
+            spool.finish().unwrap().resampled,
+            crate::audio::resample(&samples, 48_000, 16_000)
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 }

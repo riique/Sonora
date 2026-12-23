@@ -11,6 +11,15 @@ pub struct Status {
     pub kind: String,
     pub cancelled: bool,
 }
+impl Status {
+    /// Work that writes user data or replaces the app must run to the end.
+    pub fn cancellable(&self) -> bool {
+        !matches!(
+            self.kind.as_str(),
+            "history-edit" | "voice-profile" | "cleanup" | "update"
+        )
+    }
+}
 struct Active {
     status: Status,
     cancel: tokio::sync::watch::Sender<bool>,
@@ -27,6 +36,7 @@ impl Permit {
 pub struct Coordinator {
     active: Mutex<Option<Active>>,
     sequence: AtomicU64,
+    on_change: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 pub struct Lease {
     owner: Arc<Coordinator>,
@@ -35,6 +45,15 @@ pub struct Lease {
     permit: Permit,
 }
 impl Coordinator {
+    /// Called after every operation starts or ends, with no lock held.
+    pub fn on_change(&self, notify: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_change.set(Box::new(notify));
+    }
+    fn changed(&self) {
+        if let Some(notify) = self.on_change.get() {
+            notify();
+        }
+    }
     pub fn begin(self: &Arc<Self>, kind: &str) -> Result<Lease, String> {
         let mut active = self.active.lock();
         if active.is_some() {
@@ -55,6 +74,8 @@ impl Coordinator {
             cancel: sender,
             permit: permit.clone(),
         });
+        drop(active);
+        self.changed();
         Ok(Lease {
             owner: self.clone(),
             id,
@@ -99,6 +120,8 @@ impl Drop for Lease {
         if active.as_ref().is_some_and(|job| job.status.id == self.id) {
             active.take();
         }
+        drop(active);
+        self.owner.changed();
     }
 }
 #[cfg(test)]

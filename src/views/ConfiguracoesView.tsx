@@ -42,7 +42,7 @@ import type { SettingsTab } from "./index";
 const TABS: { key: SettingsTab; label: string; description: string }[] = [
   { key: "geral", label: "Geral", description: "Aparência, atalhos, microfone e atualizações." },
   { key: "transcricao", label: "Transcrição", description: "Modelo usado nos ditados e chaves de API." },
-  { key: "vocabulario", label: "Vocabulário", description: "Cadastre a grafia correta e como ela costuma soar. A correção só age quando o encaixe é claro; termos literais protegem arquivos, comandos e identificadores." },
+  { key: "vocabulario", label: "Vocabulário", description: "Cadastre nomes, siglas e termos técnicos com a grafia certa. O modelo usa a lista para escrever essas palavras como você quer." },
 ];
 
 const MIC_READY_HINTS: Record<MicReadyMode, string> = {
@@ -98,6 +98,8 @@ export function ConfiguracoesView({ tab: controlledTab, onTabChange }: { tab?: S
 function GeralTab() {
   const [theme, setTheme] = useState<ThemePreference>(getThemePreference());
   const [startup, setStartup] = useState(false);
+  const [startupError, setStartupError] = useState("");
+  const [micTestError, setMicTestError] = useState("");
   const [runAsAdmin, setRunAsAdminState] = useState<RunAsAdminStatus | null>(null);
   const [runAsAdminError, setRunAsAdminError] = useState("");
   const [widgetVisibility, setWidgetVisibility] = useState<WidgetVisibilityMode>("auto");
@@ -168,6 +170,7 @@ function GeralTab() {
               }}
             >
               <option value="default">Padrão do Windows</option>
+              {selectedDevice && !devices.includes(selectedDevice) && <option value={selectedDevice}>{selectedDevice} (desconectado)</option>}
               {devices.map((device) => <option key={device} value={device}>{device}</option>)}
             </Select>
           </PreferenceRow>
@@ -183,7 +186,7 @@ function GeralTab() {
             <div className="flex items-center justify-between gap-10">
               <div>
                 <h3 className="text-[13px] font-medium text-ink">Testar microfone</h3>
-                <p className="mt-0.5 text-[12.5px] text-muted">Fale algo e veja o nível de entrada.</p>
+                <p className="mt-0.5 text-[12.5px] text-muted">{micTestError || "Fale algo e veja o nível de entrada."}</p>
               </div>
               <Button
                 size="sm"
@@ -193,8 +196,13 @@ function GeralTab() {
                     await stopMicTest();
                     setIsTesting(false);
                   } else {
-                    await startMicTest();
-                    setIsTesting(true);
+                    setMicTestError("");
+                    try {
+                      await startMicTest();
+                      setIsTesting(true);
+                    } catch (error) {
+                      setMicTestError(String(error));
+                    }
                   }
                 }}
               >
@@ -216,14 +224,14 @@ function GeralTab() {
 
       <Section title="Comportamento" description="Ao fechar a janela, o Sonora continua na bandeja do sistema. Use Sair no menu do ícone para encerrar.">
         <RowGroup>
-          <PreferenceRow title="Iniciar com o Windows" description="Abre o Sonora em segundo plano ao ligar o computador.">
-            <Toggle label="Iniciar com o Windows" checked={startup} onChange={(v) => { setStartup(v); invoke("set_autostart", { enabled: v }).catch((e) => { console.error("set_autostart failed:", e); setStartup(!v); }); }} />
+          <PreferenceRow title="Iniciar com o Windows" description={startupError || "Abre o Sonora em segundo plano ao ligar o computador."}>
+            <Toggle label="Iniciar com o Windows" checked={startup} onChange={(v) => { setStartup(v); setStartupError(""); invoke("set_autostart", { enabled: v }).catch((e) => { setStartupError(String(e)); setStartup(!v); }); }} />
           </PreferenceRow>
           <PreferenceRow
             title="Executar como administrador"
             description={runAsAdminError || (runAsAdmin?.enabled && !runAsAdmin.elevated
               ? "Ativado, mas o Sonora está sem privilégios agora. Reinicie e confirme o aviso do Windows."
-              : "Permite colar automaticamente em aplicativos abertos como administrador. Com \"Iniciar com o Windows\" ativo, abre elevado direto, sem aviso do Windows.")}
+              : "Necessário para colar em aplicativos abertos como administrador. Com \"Iniciar com o Windows\" ativo, abre elevado direto, sem aviso do Windows.")}
           >
             <Toggle
               label="Executar como administrador"
@@ -232,7 +240,7 @@ function GeralTab() {
                 setRunAsAdminError("");
                 setRunAsAdminState((previous) => ({ elevated: previous?.elevated ?? false, enabled: v }));
                 setRunAsAdmin(v).catch((e) => {
-                  setRunAsAdminState((previous) => ({ elevated: previous?.elevated ?? false, enabled: false }));
+                  setRunAsAdminState((previous) => ({ elevated: previous?.elevated ?? false, enabled: !v }));
                   setRunAsAdminError(String(e?.message ?? e));
                 });
               }}

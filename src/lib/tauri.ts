@@ -85,6 +85,22 @@ export async function getShortcuts(): Promise<ShortcutConfig> {
   return invoke<ShortcutConfig>("get_shortcuts");
 }
 
+/** Shortcuts another program already owns, so they do nothing in Sonora. */
+export const getShortcutErrors = () => invoke<string[]>("get_shortcut_errors");
+
+export interface ReclaimableSpace {
+  duplicate_recordings: number;
+  duplicate_bytes: number;
+  deleted_entries: number;
+  discarded_recordings: number;
+  discarded_bytes: number;
+  leftover_bytes: number;
+  kept_recordings: number;
+}
+/** What the cleanup would remove. Deletes nothing. */
+export const getReclaimableSpace = () => invoke<ReclaimableSpace>("get_reclaimable_space");
+export const reclaimSpace = () => invoke<ReclaimableSpace>("reclaim_space");
+
 /**
  * Rebinds the global start/cancel recording shortcuts. Resolves with the
  * applied config or rejects with a readable error if the combination is

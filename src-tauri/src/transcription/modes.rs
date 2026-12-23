@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::models::{AppState, HistoryEntry, SanitizerDebug};
+use crate::models::{AppState, HistoryEntry};
 use crate::pipeline_contract::{TranscriptionMode, TranscriptionProvider};
 use crate::pipeline_run::{
     AttemptResultMetadata, AttemptStatus, AudioTransport, CostKind, CostRecord, PipelineError,
@@ -437,61 +437,6 @@ fn openrouter_usage(out: &crate::openrouter::OpenRouterGenerateResult) -> UsageR
             metadata.insert("transport".into(), out.transport.as_str().into());
             metadata
         },
-    }
-}
-
-fn pipeline_debug_snapshot(result: &PipelineRun) -> SanitizerDebug {
-    let mut user_parts = Vec::new();
-    if let Some(w) = result.whisper_text.as_ref().filter(|s| !s.is_empty()) {
-        user_parts.push(format!("[WHISPER]\n{}", w));
-    }
-    if let Some(s) = result.sanitizer_text.as_ref().filter(|t| !t.is_empty()) {
-        user_parts.push(format!("[SANITIZER]\n{}", s));
-    }
-    if let Some(g) = result.gemini_text.as_ref().filter(|t| !t.is_empty()) {
-        user_parts.push(format!("[PRIMARY]\n{}", g));
-    }
-    if user_parts.is_empty() {
-        user_parts.push(format!("[FINAL]\n{}", result.final_text));
-    }
-    let request_json = serde_json::json!({
-        "kind": "product_pipeline",
-        "mode": result.mode.as_str(),
-        "model": result.model,
-        "stages": result.stages,
-        "transport": result.gemini_transport,
-        "used_fallback": result.used_fallback,
-        "fallback_reason": result.fallback_reason,
-        "whisper_ms": result.whisper_ms,
-        "sanitizer_ms": result.sanitizer_ms,
-        "base64_ms": result.base64_ms,
-        "files_upload_ms": result.files_upload_ms,
-        "files_poll_ms": result.files_poll_ms,
-        "files_poll_count": result.files_poll_count,
-        "gemini_generate_ms": result.gemini_generate_ms,
-        "total_pipeline_ms": result.total_pipeline_ms,
-        "openrouter_generation_id": result.openrouter_generation_id,
-        "reported_total_tokens": result.reported_total_tokens,
-    });
-    SanitizerDebug {
-        endpoint: format!("product-mode:{}", result.mode.as_str()),
-        model: result.model.clone(),
-        temperature: 0.0,
-        reasoning_enabled: false,
-        reasoning_effort: String::new(),
-        reasoning_effort_applied: false,
-        reasoning_supported_by_model: false,
-        system_prompt: format!(
-            "Pipeline de produto.\nTransporte: {:?}\nEtapas: {}",
-            result.gemini_transport,
-            result.stages.join(" → ")
-        ),
-        user_message: user_parts.join("\n\n"),
-        request_json: serde_json::to_string_pretty(&request_json).unwrap_or_else(|_| "{}".into()),
-        response_status: Some(200),
-        response_content: Some(result.final_text.clone()),
-        response_reasoning: None,
-        error: result.fallback_reason.clone(),
     }
 }
 
@@ -952,10 +897,7 @@ pub fn mode_result_to_history(
             .error
             .as_ref()
             .map(|error| error.message.clone()),
-        debug_info: result
-            .debug_info
-            .clone()
-            .or_else(|| Some(pipeline_debug_snapshot(result))),
+        debug_info: None,
         mode: Some(result.mode.as_str().to_string()),
         model: Some(result.model.clone()),
         stages: Some(result.stages.join(",")),
@@ -1407,7 +1349,6 @@ mod tests {
         assert_eq!(h.whisper_ms, Some(42));
         assert_eq!(h.sanitizer_latency_ms, None);
         assert_eq!(h.total_pipeline_ms, Some(42));
-        assert!(h.debug_info.is_some());
     }
 
     #[test]

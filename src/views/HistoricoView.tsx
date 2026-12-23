@@ -9,6 +9,7 @@ import {
   Copy,
   FileAudio,
   FolderOpen,
+  HardDrive,
   History,
   Loader2,
   Pause,
@@ -41,6 +42,7 @@ import {
 } from "../lib/tauri";
 import { TranscricaoView } from "./TranscricaoView";
 import { InterruptedAudio, useRecoveryAudio } from "./RecoveryView";
+import { StorageCleanup } from "./StorageCleanup";
 
 const PAGE_SIZE = 50;
 
@@ -195,6 +197,7 @@ function PipelineInspector({ entry }: { entry: HistoryEntry }) {
 export function HistoricoView() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const recovery = useRecoveryAudio();
   const [offset, setOffset] = useState(0);
   const [total, setTotal] = useState(0);
@@ -373,7 +376,7 @@ export function HistoricoView() {
   };
 
   const remove = async (id: string) => {
-    if (!window.confirm("Excluir esta transcrição e o áudio dela?")) return;
+    if (!window.confirm("Excluir de vez esta transcrição e o áudio dela?")) return;
     try {
       if (activeAudioIdRef.current === id) disposeAudio();
       await invoke("delete_history_entry", { id });
@@ -397,13 +400,14 @@ export function HistoricoView() {
   };
 
   const clearAll = async () => {
-    if (!window.confirm("Limpar todo o histórico e remover os áudios salvos?")) return;
+    if (!window.confirm("Apagar de vez todo o histórico e os áudios salvos? Não dá para desfazer.")) return;
     disposeAudio();
     try {
       await invoke("clear_history");
       setItems([]);
       setTotal(0);
     } catch (error) {
+      await refresh();
       setErrors((current) => ({ ...current, load: String(error) }));
     }
   };
@@ -446,6 +450,7 @@ export function HistoricoView() {
                   onSelect: () => setRecoveryOpen(true),
                   hidden: !recovery.items.length,
                 },
+                { label: "Liberar espaço", icon: <HardDrive />, onSelect: () => setCleanupOpen(true) },
                 { label: "Limpar histórico", icon: <Trash2 />, onSelect: () => void clearAll(), danger: true, disabled: !items.length },
               ]}
             />
@@ -458,6 +463,8 @@ export function HistoricoView() {
           <TranscricaoView />
         </div>
       )}
+
+      {cleanupOpen && <StorageCleanup onClose={() => setCleanupOpen(false)} />}
 
       {recoveryOpen && (
         <InterruptedAudio

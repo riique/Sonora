@@ -273,6 +273,12 @@
           "markdownDescription": "Enables the get_insights command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_reclaimable_space command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-reclaimable-space",
+          "markdownDescription": "Enables the get_reclaimable_space command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_recording_elapsed command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-recording-elapsed",
@@ -289,6 +295,12 @@
           "type": "string",
           "const": "allow-get-run-as-admin",
           "markdownDescription": "Enables the get_run_as_admin command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_shortcut_errors command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-shortcut-errors",
+          "markdownDescription": "Enables the get_shortcut_errors command without any pre-configured scope."
         },
         {
           "description": "Enables the get_shortcuts command without any pre-configured scope.",
@@ -343,6 +355,12 @@
           "type": "string",
           "const": "allow-read-history-audio",
           "markdownDescription": "Enables the read_history_audio command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reclaim_space command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reclaim-space",
+          "markdownDescription": "Enables the reclaim_space command without any pre-configured scope."
         },
         {
           "description": "Enables the repair_history_journal command without any pre-configured scope.",
@@ -579,6 +597,12 @@
           "markdownDescription": "Denies the get_insights command without any pre-configured scope."
         },
         {
+          "description": "Denies the get_reclaimable_space command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-reclaimable-space",
+          "markdownDescription": "Denies the get_reclaimable_space command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_recording_elapsed command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-recording-elapsed",
@@ -595,6 +619,12 @@
           "type": "string",
           "const": "deny-get-run-as-admin",
           "markdownDescription": "Denies the get_run_as_admin command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_shortcut_errors command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-shortcut-errors",
+          "markdownDescription": "Denies the get_shortcut_errors command without any pre-configured scope."
         },
         {
           "description": "Denies the get_shortcuts command without any pre-configured scope.",
@@ -649,6 +679,12 @@
           "type": "string",
           "const": "deny-read-history-audio",
           "markdownDescription": "Denies the read_history_audio command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reclaim_space command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reclaim-space",
+          "markdownDescription": "Denies the reclaim_space command without any pre-configured scope."
         },
         {
           "description": "Denies the repair_history_journal command without any pre-configured scope.",

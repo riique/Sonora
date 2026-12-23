@@ -25,18 +25,6 @@ struct Settings {
     widget_display: Option<String>,
     #[serde(default)]
     input_device: Option<String>,
-    #[serde(default)]
-    gadget_x: Option<f64>,
-    #[serde(default)]
-    gadget_y: Option<f64>,
-    /// Physical position (pixels) of the gadget window relative to the
-    /// virtual desktop origin. Stored as physical — not logical — so the
-    /// restore path is independent of per-monitor scale factors and the
-    /// gadget reliably returns to whichever monitor it was last on.
-    #[serde(default)]
-    gadget_physical_x: Option<i32>,
-    #[serde(default)]
-    gadget_physical_y: Option<i32>,
     /// Legacy flat word list (pre Phase 06). Migrated into `vocabulary` on load.
     #[serde(default)]
     custom_words: Vec<String>,
@@ -144,18 +132,6 @@ pub fn save_vocabulary(terms: Vec<crate::vocabulary::VocabularyTerm>) -> Result<
         s.custom_words = crate::vocabulary::canonical_list(&terms);
         s.vocabulary = terms;
     })
-}
-
-/// Returns the persisted gadget window position in **physical** pixels
-/// relative to the virtual desktop origin. Used by the gadget setup so
-/// the overlay reappears on the exact monitor (and spot) it was last
-/// dragged to, regardless of per-monitor scale factors.
-pub fn load_gadget_physical_position() -> Option<(i32, i32)> {
-    let s = read();
-    match (s.gadget_physical_x, s.gadget_physical_y) {
-        (Some(x), Some(y)) => Some((x, y)),
-        _ => None,
-    }
 }
 
 /// Returns the persisted run-as-administrator flag (defaults to `false`).

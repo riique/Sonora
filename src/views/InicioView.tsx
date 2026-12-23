@@ -8,6 +8,7 @@ import { formatDuration, shortStamp } from "../lib/format";
 import { LogRow } from "../components/ui/LogRow";
 import {
   getHistoryPage,
+  getShortcutErrors,
   getShortcuts,
   getTranscriptionRoute,
   type HistoryEntry,
@@ -51,6 +52,7 @@ export function InicioView({ onNavigate, onAir = "off" }: { onNavigate: Navigate
   const [route, setRoute] = useState<TranscriptionRoute | null>(null);
   const [shortcuts, setShortcutsState] = useState<ShortcutConfig>({ toggle: "Control+B", cancel: "Control+Q", command: "Control+Shift+B", hold_to_talk: false });
   const [loading, setLoading] = useState(true);
+  const [blockedShortcuts, setBlockedShortcuts] = useState<string[]>([]);
 
   const refresh = async () => {
     try {
@@ -69,6 +71,7 @@ export function InicioView({ onNavigate, onAir = "off" }: { onNavigate: Navigate
   useEffect(() => {
     void refresh();
     getShortcuts().then(setShortcutsState).catch(() => {});
+    getShortcutErrors().then((blocked) => setBlockedShortcuts(blocked ?? [])).catch(() => {});
     const saved = listen("transcription-saved", refresh);
     return () => {
       void saved.then((unlisten) => unlisten());
@@ -106,6 +109,17 @@ export function InicioView({ onNavigate, onAir = "off" }: { onNavigate: Navigate
           )}
         </div>
       </section>
+
+      {blockedShortcuts.length > 0 && (
+        <div className="mt-10">
+          <ErrorState>
+            <p>
+              {blockedShortcuts.map((value) => shortcutKeys(value).join(" + ")).join(" e ")} {blockedShortcuts.length === 1 ? "está em uso por outro programa e não funciona" : "estão em uso por outros programas e não funcionam"} no Sonora.
+            </p>
+            <button type="button" className="mt-1 font-medium underline" onClick={() => onNavigate("ajustes", "geral")}>Escolher outro atalho</button>
+          </ErrorState>
+        </div>
+      )}
 
       {error && <div className="mt-10"><ErrorState><p>{error}</p><button type="button" className="mt-1 font-medium underline" onClick={() => void refresh()}>Tentar novamente</button></ErrorState></div>}
 

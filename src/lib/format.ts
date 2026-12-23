@@ -43,3 +43,14 @@ export function formatDuration(milliseconds: number | null | undefined): string 
   const seconds = Math.max(1, Math.round(milliseconds / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
+
+export function formatBytes(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toLocaleString("pt-BR", { maximumFractionDigits: unit < 3 ? 0 : 1 })} ${units[unit]}`;
+}

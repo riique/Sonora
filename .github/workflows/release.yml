@@ -8,8 +8,12 @@ name: CI
 # - pr-installer: unsigned NSIS installer for reviewing branches and PRs,
 #                 reusing the release-build Rust cache in parallel.
 # - release:      on every push to main, publishes a signed Windows NSIS
-#                 installer and latest.json to GitHub Releases. Runs in
-#                 parallel with checks to keep deploys fast.
+#                 installer and latest.json to GitHub Releases. Waits for
+#                 every check: installed copies update themselves, so a failed
+#                 check must never reach users.
+#
+# The Rust version comes from rust-toolchain.toml, so a new Clippy cannot break
+# the build on its own.
 #
 # Versioning is automatic: MAJOR.MINOR come from src-tauri/tauri.conf.json and
 # PATCH is this workflow's run number, so every release is newer than the last.
@@ -50,12 +54,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           REPO: ${{ github.repository }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          # A release needs the Rust checks of this exact commit, even when the
+          # push itself only touched the frontend.
+          if [ "$REF" = "refs/heads/main" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           files=""
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
             files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename') || { echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; }
@@ -67,7 +78,7 @@ jobs:
           fi
 
           count=$(printf '%s\n' "$files" | wc -l)
-          if [ -z "$files" ] || [ "$count" -ge 300 ] || printf '%s\n' "$files" | grep -qE '^(src-tauri/|tests/fixtures/speech/|\.github/workflows/release\.yml$)'; then
+          if [ -z "$files" ] || [ "$count" -ge 300 ] || printf '%s\n' "$files" | grep -qE '^(src-tauri/|rust-toolchain\.toml$|tests/fixtures/speech/|\.github/workflows/release\.yml$)'; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -175,6 +186,7 @@ jobs:
           retention-days: 14
 
   release:
+    needs: [frontend, rust-checks]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: windows-latest
     timeout-minutes: 45
@@ -217,7 +229,8 @@ jobs:
           $conf.version = $version
           $conf | ConvertTo-Json -Depth 32 | Set-Content -Encoding utf8 $path
           Write-Host "Releasing Sonora $version"
-      - uses: tauri-apps/tauri-action@v0
+      # Pinned: this action receives the updater signing key.
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
