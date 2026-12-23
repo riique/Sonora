@@ -51,16 +51,13 @@ pub fn spawn_audio_level_emitter(handle: tauri::AppHandle, state: Arc<AppState>)
         while state.is_recording() {
             std::thread::sleep(std::time::Duration::from_millis(80));
 
-            let fault = state.capture_fault.lock().take().or_else(|| {
-                (state.recording_elapsed_ms() >= crate::capture_spool::MAX_CAPTURE_SECONDS * 1000)
-                    .then(|| {
-                        "Limite de 15 minutos atingido. Áudio preservado na recuperação.".into()
-                    })
-            });
-            if let Some(error) = fault {
-                crate::shortcuts::handle_cancel(&handle, &state);
-                use tauri::Emitter;
-                let _ = handle.emit("capture-error", error);
+            if let Some(error) = state.capture_fault.lock().take() {
+                crate::shortcuts::handle_capture_fault(&handle, &state, &error);
+                break;
+            }
+            if state.recording_elapsed_ms() >= crate::capture_spool::MAX_CAPTURE_SECONDS * 1000 {
+                log::info!("audio: maximum length reached; transcribing the recording");
+                crate::shortcuts::handle_stop(&handle, &state);
                 break;
             }
             let capture_rate = *state.capture_rate.read();
@@ -115,15 +112,15 @@ pub fn spawn_audio_level_emitter(handle: tauri::AppHandle, state: Arc<AppState>)
 /// alive regardless of the failure mode.
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
-    #[error("no default input device is available on this host")]
+    #[error("Nenhum microfone encontrado. Conecte um microfone e tente de novo.")]
     NoInputDevice,
-    #[error("default input device failed to open: {0}")]
+    #[error("Não foi possível abrir o microfone: {0}")]
     DeviceOpen(String),
-    #[error("unsupported sample format returned by the device: {0:?}")]
+    #[error("O microfone usa um formato de áudio não suportado: {0:?}")]
     UnsupportedSampleFormat(SampleFormat),
-    #[error("failed to build the input stream: {0}")]
+    #[error("Não foi possível preparar o microfone: {0}")]
     StreamBuild(String),
-    #[error("failed to start the input stream: {0}")]
+    #[error("Não foi possível iniciar o microfone: {0}")]
     StreamPlay(String),
     #[error("recording start was superseded by a stop or cancel request")]
     Superseded,
@@ -291,6 +288,21 @@ fn begin_live_upload(state: &AppState, capture_rate: u32) -> Option<crate::captu
     Some(tee)
 }
 
+/// The configured microphone, or the Windows default while it is unavailable.
+pub(crate) fn find_input_device(configured: Option<&str>) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    if let Some(name) = configured {
+        let found = host.input_devices().ok().and_then(|mut devices| {
+            devices.find(|device| device.name().is_ok_and(|found| found == name))
+        });
+        if found.is_some() {
+            return found;
+        }
+        log::warn!("audio: configured microphone unavailable; using the Windows default");
+    }
+    host.default_input_device()
+}
+
 /// Builds (without starting) an input stream on the configured device, or the
 /// Windows default, at the device's **native** sample rate and channel count.
 /// Forcing a non-native config (e.g. 16 kHz mono) on Windows WASAPI shared mode
@@ -301,20 +313,8 @@ pub fn open_input_stream(
     state: &Arc<AppState>,
     configured_device: Option<String>,
 ) -> Result<crate::mic_ready::InputStream, AudioError> {
-    let host = cpal::default_host();
-    let device = if let Some(ref name) = configured_device {
-        let mut found = None;
-        if let Ok(mut devices) = host.input_devices() {
-            if let Some(d) = devices.find(|d| d.name().map(|n| &n == name).unwrap_or(false)) {
-                found = Some(d);
-            }
-        }
-        found
-    } else {
-        host.default_input_device()
-    };
-
-    let device = device.ok_or(AudioError::NoInputDevice)?;
+    let device =
+        find_input_device(configured_device.as_deref()).ok_or(AudioError::NoInputDevice)?;
     let device_name = device.name().unwrap_or_else(|_| "<unknown>".into());
 
     log::info!("audio: opened input device {:?}", device_name);
@@ -472,20 +472,26 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
         // Without a spool the upload never saw this audio.
         live_upload = None;
     }
-    let raw_samples = if let Some(spool) = spool {
-        match spool.finish().and_then(|path| {
-            let samples = crate::capture_spool::read_pcm(&path)?;
-            captured_path = Some(path);
-            Ok(samples)
+    let (raw_samples, resampled_samples) = if let Some(spool) = spool {
+        match spool.finish().and_then(|finished| {
+            let samples = crate::capture_spool::read_pcm(&finished.path)?;
+            captured_path = Some(finished.path);
+            Ok((samples, finished.resampled))
         }) {
             Ok(samples) => samples,
             Err(error) => {
                 log::error!("capture: {error}");
+                if let Some(app) = state.app_handle.read().as_ref() {
+                    let _ = app.emit(
+                        "capture-error",
+                        "Falha ao gravar o áudio. O que foi captado está em Histórico › Gravações interrompidas.",
+                    );
+                }
                 return None;
             }
         }
     } else {
-        state.drain_audio_buffer()
+        (Vec::new(), Vec::new())
     };
     state.clear_audio_buffer();
     let capture_rate = *state.capture_rate.read();
@@ -514,12 +520,7 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
     let duration_ms = (raw_count as u64 * 1000) / capture_rate as u64;
 
     let audio_prepare_started = std::time::Instant::now();
-    let resampled_samples = if capture_rate == TARGET_SAMPLE_RATE {
-        raw_samples
-    } else {
-        resample(&raw_samples, capture_rate, TARGET_SAMPLE_RATE)
-    };
-
+    drop(raw_samples);
     let (samples, processing) =
         crate::audio_processing::enhance_microphone_audio(&resampled_samples, TARGET_SAMPLE_RATE);
     if processing.applied {
@@ -575,18 +576,32 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
     );
     // Disk persistence (with fsync) runs beside the provider request instead
     // of in front of it; the path is awaited before history is written.
+    let abandoned = AbandonedSave::default();
     let audio_save = {
         let id = id.clone();
         let wav = wav.clone();
+        let abandoned = abandoned.0.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let path = crate::audio_store::save(&id, "wav", &wav);
-            if path.is_some() {
+            if let Some(path) = path.as_ref() {
                 if let Some(original_wav) = original_wav.as_ref() {
                     let _ = crate::audio_store::save_original(&id, "wav", original_wav);
                 }
+                abandoned.saved(path);
             }
             path
         })
+    };
+    // From here on the history entry decides what happens to the recovery copy.
+    let finish_entry = |state: &Arc<AppState>, entry: &crate::models::HistoryEntry| {
+        let saved = persist_and_notify(state, entry);
+        if saved {
+            abandoned.0.keep();
+            if let Some(path) = captured_path.as_ref() {
+                crate::maintenance::retire_capture(path, entry.audio_path.as_deref());
+            }
+        }
+        saved
     };
     let audio_prepare_ms = audio_prepare_started.elapsed().as_millis() as u64;
 
@@ -641,7 +656,7 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
                             error,
                         );
                         attach_pending_failed_run(state, &mut entry);
-                        persist_and_notify(state, &entry);
+                        finish_entry(state, &entry);
                         return None;
                     }
                 }
@@ -664,7 +679,7 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
                     "mic",
                     &result,
                 );
-                if !persist_and_notify(state, &entry) {
+                if !finish_entry(state, &entry) {
                     return None;
                 }
                 crate::pipeline_run::emit_pipeline_progress(
@@ -699,10 +714,51 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
                     err_msg,
                 );
                 attach_pending_failed_run(state, &mut entry);
-                persist_and_notify(state, &entry);
+                finish_entry(state, &entry);
                 None
             }
         }
+    }
+}
+
+/// Removes the saved audio of a dictation cancelled before it reached the
+/// history. The recovery recording is untouched and can still be transcribed.
+#[derive(Default)]
+struct AbandonedSave(Arc<SaveOutcome>);
+
+#[derive(Default)]
+struct SaveOutcome(parking_lot::Mutex<SaveProgress>);
+
+#[derive(Default)]
+struct SaveProgress {
+    path: Option<std::path::PathBuf>,
+    keep: bool,
+    abandoned: bool,
+}
+
+impl SaveOutcome {
+    fn saved(&self, path: &str) {
+        let mut progress = self.0.lock();
+        progress.path = Some(path.into());
+        Self::discard_if_abandoned(&progress);
+    }
+    fn keep(&self) {
+        self.0.lock().keep = true;
+    }
+    fn discard_if_abandoned(progress: &SaveProgress) {
+        if let (true, false, Some(path)) = (progress.abandoned, progress.keep, &progress.path) {
+            if let Err(error) = crate::audio_store::remove(path) {
+                log::warn!("audio: could not remove cancelled audio: {error}");
+            }
+        }
+    }
+}
+
+impl Drop for AbandonedSave {
+    fn drop(&mut self) {
+        let mut progress = self.0 .0.lock();
+        progress.abandoned = true;
+        SaveOutcome::discard_if_abandoned(&progress);
     }
 }
 
@@ -1103,10 +1159,16 @@ async fn retry_transcription_handler_inner(
 
     let entry = crate::history::get(id).ok_or_else(|| "Histórico não encontrado".to_string())?;
 
-    let audio_path = entry
+    let located = crate::audio_store::locate(&entry)
+        .ok_or_else(|| "O áudio deste ditado não foi encontrado no computador.".to_string())?;
+    let audio_path = located.to_string_lossy().into_owned();
+    // A recovery copy is only read; the entry keeps pointing to its own file.
+    let stored_path = entry
         .audio_path
-        .clone()
-        .ok_or_else(|| "Este item não possui áudio salvo para retentar".to_string())?;
+        .as_deref()
+        .and_then(crate::audio_store::locate_saved)
+        .map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| entry.audio_path.clone());
 
     let fail =
         |state: &Arc<AppState>, entry: &crate::models::HistoryEntry, msg: String| -> String {
@@ -1189,7 +1251,7 @@ async fn retry_transcription_handler_inner(
                 let updated = crate::transcription::mode_result_to_history(
                     entry.id.clone(),
                     entry.date.clone(),
-                    Some(audio_path),
+                    stored_path,
                     entry.duration_ms,
                     &entry.source,
                     &result,
@@ -1282,13 +1344,18 @@ pub async fn transcribe_file_path(state: &Arc<AppState>, path: String) -> Result
     let lease = state.operations.begin("upload")?;
     tokio::select! { biased;
         _ = lease.cancelled() => Err("Transcrição cancelada. O áudio de origem permanece disponível.".into()),
-        result = transcribe_file_path_inner(state, path) => result,
+        result = transcribe_file_path_inner(state, path) => result.map(|file| file.text),
     }
+}
+/// A transcribed file and where its audio was saved.
+pub(crate) struct FileTranscript {
+    pub text: String,
+    pub audio_path: Option<String>,
 }
 pub(crate) async fn transcribe_file_path_inner(
     state: &Arc<AppState>,
     path: String,
-) -> Result<String, String> {
+) -> Result<FileTranscript, String> {
     emit_transcribing(state, true);
 
     struct TranscribingGuard(Arc<AppState>);
@@ -1344,7 +1411,7 @@ pub(crate) async fn transcribe_file_path_inner(
                 let entry = crate::transcription::mode_result_to_history(
                     id,
                     now_timestamp(),
-                    audio_path,
+                    audio_path.clone(),
                     0,
                     "file",
                     &result,
@@ -1352,7 +1419,10 @@ pub(crate) async fn transcribe_file_path_inner(
                 if !persist_and_notify(state, &entry) {
                     return Err("Falha ao salvar; áudio preservado para recuperação".into());
                 }
-                Ok(final_text)
+                Ok(FileTranscript {
+                    text: final_text,
+                    audio_path,
+                })
             }
             Err(err_msg) => {
                 let full_msg = format!(
@@ -1424,22 +1494,35 @@ pub(crate) fn now_timestamp() -> String {
     }
 }
 
-/// Discards the recording without building a WAV buffer and releases (or
-/// keeps ready) the input stream. Used by the panic shortcut.
-pub fn cancel_capture(state: &Arc<AppState>) {
-    // Dropping the spool flushes and closes its file before it is marked.
+/// What happens to the audio of a recording that ends without a transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureEnd {
+    /// The user discarded it: the audio is deleted.
+    Discard,
+    /// It was interrupted: the audio stays and is offered for recovery.
+    Preserve,
+}
+
+/// Ends the recording without transcribing it and releases (or keeps ready)
+/// the input stream.
+pub fn cancel_capture(state: &Arc<AppState>, end: CaptureEnd) {
+    // Dropping the spool flushes and closes its file before it is removed.
     let spool = state.capture_spool.lock().take();
+    let recording = spool.as_ref().map(|spool| spool.path().to_path_buf());
     drop(spool);
+    if let (CaptureEnd::Discard, Some(recording)) = (end, recording) {
+        if let Err(error) = crate::maintenance::remove_recording(&recording) {
+            log::warn!("audio: could not delete the discarded recording: {error}");
+        }
+    }
     // Dropping the upload before its body ends means nothing is transcribed.
     let live_upload = state.live_upload.lock().take();
     drop(live_upload);
     crate::mic_ready::release_after_capture(state);
     state.clear_audio_buffer();
-    if let Some(session) = state.recording_session.lock().take() {
-        crate::maintenance::mark_capture_cancelled(&session.id);
-    }
+    state.recording_session.lock().take();
     state.command_request.lock().take();
-    log::info!("audio: capture cancelled, buffers released");
+    log::info!("audio: capture ended without transcript ({end:?}), buffers released");
 }
 
 /// Creates a temporary cpal::Stream that reads from the configured input
@@ -1449,26 +1532,11 @@ pub fn cancel_capture(state: &Arc<AppState>) {
 /// waveform). Emitting on every WASAPI buffer (~10 ms) without throttle was
 /// saturating the main WebView IPC/React path while "Testar microfone" ran.
 pub fn start_mic_test_stream(app: &tauri::AppHandle, state: &Arc<AppState>) -> Result<(), String> {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::StreamConfig;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 
-    let host = cpal::default_host();
     let configured_device = crate::settings::load_input_device();
-
-    let device = if let Some(ref name) = configured_device {
-        let mut found = None;
-        if let Ok(mut devices) = host.input_devices() {
-            if let Some(d) = devices.find(|d| d.name().map(|n| &n == name).unwrap_or(false)) {
-                found = Some(d);
-            }
-        }
-        found
-    } else {
-        host.default_input_device()
-    };
-
-    let device = device.ok_or_else(|| "Nenhum dispositivo de entrada encontrado".to_string())?;
+    let device = find_input_device(configured_device.as_deref())
+        .ok_or_else(|| AudioError::NoInputDevice.to_string())?;
 
     log::info!(
         "audio test: opening input device {:?}",
@@ -1619,9 +1687,6 @@ fn persist_and_notify(state: &Arc<AppState>, entry: &crate::models::HistoryEntry
     }
     match crate::history::push(entry.clone()) {
         Ok(()) => {
-            if let Some(run) = entry.pipeline_runs.last() {
-                crate::maintenance::mark_capture_complete(&run.session_id);
-            }
             crate::transcription::emit_saved(state, entry);
             true
         }

@@ -4,7 +4,7 @@
 </picture>
 
 <p align="center">
-  <a href="https://github.com/riique/Sonora/actions/workflows/windows.yml"><img alt="Qualificação Windows" src="https://img.shields.io/github/actions/workflow/status/riique/Sonora/windows.yml?style=flat-square&label=CI%20Windows&labelColor=171716&color=2b2b28"></a>
+  <a href="https://github.com/riique/Sonora/actions/workflows/release.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/riique/Sonora/release.yml?style=flat-square&label=CI%20Windows&labelColor=171716&color=2b2b28"></a>
   <img alt="Versão 2.7.0" src="https://img.shields.io/badge/vers%C3%A3o-2.7.0-2b2b28?style=flat-square&labelColor=171716">
   <img alt="Windows" src="https://img.shields.io/badge/plataforma-Windows-2b2b28?style=flat-square&labelColor=171716">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-2b2b28?style=flat-square&labelColor=171716">
@@ -38,12 +38,21 @@ A janela principal é o estúdio onde você revisa gravações e ajusta o equipa
 | | |
 |:--|:--|
 | <kbd>Ctrl</kbd> + <kbd>B</kbd> | Inicia e encerra a gravação, de qualquer aplicativo |
-| <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Cancela sem gerar texto novo |
+| <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Cancela sem gerar texto novo (só fica ativo durante um ditado) |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> | Comando de voz sobre o texto selecionado |
 
 Os atalhos podem ser reconfigurados em **Ajustes › Geral**, onde também dá para escolher entre apertar ou segurar para falar.
 
 <br>
+
+## Correções mais recentes
+
+- **Excluir apaga de verdade:** excluir um ditado ou limpar o histórico remove o texto e todas as cópias do áudio do disco.
+- **Menos espaço em disco:** a cópia de segurança de cada gravação é apagada assim que o áudio definitivo está salvo. **Histórico › ⋯ › Liberar espaço** limpa o que versões anteriores deixaram, mostrando antes o que será apagado.
+- **Gravações não se perdem:** aos 15 minutos o ditado é encerrado e transcrito. Se o microfone cair, o áudio aparece em **Gravações interrompidas**.
+- **Colar em apps de administrador:** a inicialização elevada usa uma cópia do Sonora em `Arquivos de Programas`, que outros programas não conseguem trocar, e o app volta a se elevar depois de uma atualização.
+- **Microfone ausente:** o Sonora usa o padrão do Windows; se não houver nenhum, avisa.
+- **Comando de voz:** preserva imagens, arquivos e texto formatado que estavam na área de transferência.
 
 ## Novidades desta versão (2.7.0)
 
@@ -82,6 +91,8 @@ Os atalhos podem ser reconfigurados em **Ajustes › Geral**, onde também dá p
 1. Uma única vez: em *Settings › Secrets and variables › Actions* do repositório, crie `TAURI_SIGNING_PRIVATE_KEY` (conteúdo da chave privada do updater) e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. A chave pública correspondente está em `src-tauri/tauri.conf.json`.
 2. Faça commit e push para a `main`. Todo push na `main` (exceto só `.md`/`docs/`) dispara o workflow **CI**, cujo job `release` publica o instalador assinado com a versão `MAJOR.MINOR.<número da execução>`. `MAJOR.MINOR` vêm de `src-tauri/tauri.conf.json`; mude-os só para marcar uma versão importante. O disparo manual também continua disponível.
 
+A chave privada nunca deve ficar na pasta do projeto; o `.gitignore` recusa arquivos `*.key`. A versão só é publicada depois que todas as checagens passam.
+
 O job `release` do workflow **CI** gera o instalador assinado e o `latest.json`; as instalações existentes encontram a versão nova sozinhas.
 
 <br>
@@ -104,16 +115,13 @@ O job `release` do workflow **CI** gera o instalador assinado e o `latest.json`;
 
 Cada ditado vai para um modelo de transcrição, escolhido em **Ajustes › Transcrição**:
 
-| Modelo | Pelo OpenRouter | Pelo Google AI Studio |
-|:--|:--|:--|
-| AssemblyAI Universal-3.6 Pro | `assemblyai/universal-3-6-pro` | — |
-| Gemini 3.5 Transcribe | `google/gemini-3.5-transcribe` | `gemini-3.5-transcribe` |
-| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` |
-| Gemini 3.6 Flash | `google/gemini-3.6-flash` | `gemini-3.6-flash` |
+| Provedor | Modelo |
+|:--|:--|
+| AssemblyAI (API direta) | `assemblyai-stt-3-7` |
+| ElevenLabs (API direta) | `scribe_v3`, com envio do áudio enquanto você fala |
+| OpenRouter | ElevenLabs Scribe v3 ou qualquer ID compatível |
 
-Se o modelo falhar, responder vazio ou estiver sem chave, o áudio vai para o `whisper-large-v3-turbo` pelo OpenRouter (Groq fixo). O vocabulário entra no prompt do modelo (ou como `keyterms_prompt` na AssemblyAI) e como dica para o Whisper. Com a AssemblyAI, o [contexto inteligente](docs/ASSEMBLYAI_SMART_CONTEXT.md) opcional também pode ajudar.
-
-**Prompt universal.** Os modelos recebem uma única `systemInstruction` que trata, trecho a trecho, conversa comum, programação e conteúdo acadêmico. Não é preciso escolher um tipo de conteúdo antes de falar.
+Se o modelo falhar ou estiver sem chave, o áudio vai para o `whisper-large-v3-turbo` pelo OpenRouter (Groq fixo). O vocabulário vai como `keyterms` para AssemblyAI e ElevenLabs e como dica para o Whisper.
 
 <br>
 
@@ -127,7 +135,7 @@ Se o modelo falhar, responder vazio ou estiver sem chave, o áudio vai para o `w
 
 - Microfone por atalho global ou pelo botão na interface
 - Normalização sensível a ruído: ganho adaptativo limitado, pausas sem amplificar o ruído de sala, limiter em −3 dBFS e original preservado como `.original.wav`
-- Captura incremental com limite de 15 minutos e recuperação de áudio interrompido
+- Até 15 minutos por ditado, com recuperação de áudio interrompido
 - Upload de arquivos de áudio (WAV, MP3 e outros)
 
 </td>
@@ -136,7 +144,6 @@ Se o modelo falhar, responder vazio ou estiver sem chave, o áudio vai para o `w
 **Entrega**
 
 - Cola automática no campo focado (clipboard + paste simulado)
-- Verificação do campo de destino antes do paste
 - Se a entrega falhar, o resultado continua no Histórico
 - No gadget, uma falha oferece **Regenerar** com o áudio já salvo, sem abrir o Histórico
 
@@ -157,7 +164,7 @@ Se o modelo falhar, responder vazio ou estiver sem chave, o áudio vai para o `w
 
 **Vocabulário e controle**
 
-- Vocabulário estruturado: grafia canônica, aliases, categoria e literais *strict*
+- Vocabulário com a grafia certa de nomes, siglas e termos técnicos
 - Telemetria apenas local: latência por estágio, RTF estimado e throughput
 - Sugestões de vocabulário a partir das suas correções
 - Comando de voz sobre o texto selecionado
@@ -173,13 +180,13 @@ Se o modelo falhar, responder vazio ou estiver sem chave, o áudio vai para o `w
 ### Requisitos
 
 - **Node.js 24** com npm
-- **Rust 1.97.1** via [rustup](https://rustup.rs/)
+- **Rust 1.97.1** (fixado em `rust-toolchain.toml`) via [rustup](https://rustup.rs/)
 - Chaves de API:
 
 | Provedor | Usado em |
 |:--|:--|
-| **OpenRouter** | Transcrição pelo OpenRouter, Whisper de reserva, comando de voz e retrato da voz |
-| **Google Gemini** | Transcrição pelo Google AI Studio, comando de voz e avaliação de pronúncia |
+| **AssemblyAI** ou **ElevenLabs** | Transcrição pela API direta |
+| **OpenRouter** | Transcrição pelo OpenRouter, Whisper de reserva, comando de voz, pronúncia e retrato da voz |
 
 ### Desenvolvimento
 
@@ -214,7 +221,7 @@ Detalhes em [`BUILD.md`](BUILD.md).
 
 ### Primeiro ditado
 
-1. Abra **Ajustes › Transcrição** e salve a chave do OpenRouter (e a do Google, se for usar o AI Studio).
+1. Abra **Ajustes › Transcrição** e salve a chave do provedor que vai usar.
 2. Escolha o provedor e o modelo.
 3. Clique no campo de texto onde o texto deve chegar e aperte <kbd>Ctrl</kbd> + <kbd>B</kbd>.
 4. Fale. Aperte <kbd>Ctrl</kbd> + <kbd>B</kbd> de novo para parar: o texto é colado no campo e entra no **Histórico**.
@@ -243,12 +250,14 @@ O identificador interno de dados mantém o nome legado para preservar sua instal
 src-tauri/src/
 ├── audio.rs                 captura do microfone, WAV, clipboard e paste
 ├── transcription/           modo de produto, Whisper de reserva e telemetria
-├── gemini/                  Files API, STT e pronúncia
+├── assemblyai.rs            API direta da AssemblyAI
+├── elevenlabs.rs            API direta da ElevenLabs e envio ao vivo
 ├── openrouter.rs            STT e Chat Completions com áudio
+├── elevation.rs             modo administrador e início com o Windows
 ├── pipeline_contract.rs     TranscriptionMode e rota de transcrição
 ├── vocabulary.rs            termos estruturados
 ├── assist.rs                comando de voz
-├── maintenance.rs           recuperação de gravações interrompidas
+├── maintenance.rs           gravações interrompidas e limpeza de disco
 └── history.rs · settings.rs
 
 src/views/

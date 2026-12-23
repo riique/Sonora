@@ -1,8 +1,9 @@
 //! Persistent transcription history.
 //!
 //! The legacy JSON is a read-only baseline. Durable JSONL transactions are
-//! replayed into an indexed cache; pages omit heavy attempt details. Deletes
-//! remain recoverable. A partial transaction fails closed until explicit repair.
+//! replayed into an indexed cache; pages omit heavy attempt details. Deleting
+//! an entry purges its text: the journal is rewritten without it shortly after.
+//! A partial transaction fails closed until explicit repair.
 
 use crate::models::HistoryEntry;
 use crate::pipeline_contract::{ContentType, TranscriptionMode};
@@ -189,12 +190,23 @@ enum Event {
         path: String,
     },
     Clear,
+    /// Entries deleted by the user. Their text is physically removed by the
+    /// next [`compact`], which also runs at startup when one was interrupted.
+    Purge {
+        ids: Vec<String>,
+    },
+    /// First line of a compacted journal: `history.json` and anything before
+    /// this line are superseded by the entries that follow.
+    Reset,
 }
 #[derive(Default)]
 struct Store {
     entries: std::collections::HashMap<String, HistoryEntry>,
     order: std::collections::VecDeque<String>,
     active: std::collections::HashSet<String>,
+    /// Journal lines a rewrite would drop.
+    stale: usize,
+    purge_pending: bool,
 }
 impl Store {
     fn apply(&mut self, event: Event) {
@@ -215,7 +227,9 @@ impl Store {
                 if self.active.insert(entry.id.clone()) {
                     self.order.push_front(entry.id.clone());
                 }
-                self.entries.insert(entry.id.clone(), *entry);
+                if self.entries.insert(entry.id.clone(), *entry).is_some() {
+                    self.stale += 1;
+                }
             }
             Event::Delete { id } => {
                 self.active.remove(&id);
@@ -230,37 +244,50 @@ impl Store {
                 self.active.clear();
                 self.order.clear();
             }
+            Event::Purge { ids } => {
+                let ids: std::collections::HashSet<String> = ids.into_iter().collect();
+                self.entries.retain(|id, _| !ids.contains(id));
+                self.active.retain(|id| !ids.contains(id));
+                self.order.retain(|id| !ids.contains(id));
+                self.purge_pending = true;
+            }
+            Event::Reset => *self = Self::default(),
         }
     }
     fn open(file: &std::path::Path) -> Result<Self, String> {
-        use std::io::BufRead;
         let mut store = Self::default();
-        let entries: Vec<HistoryEntry> = crate::storage::read_json(file)?;
-        for mut entry in entries.into_iter().rev() {
-            migrate_entry(&mut entry);
-            store.apply(Event::Upsert {
-                entry: Box::new(entry),
-            });
-        }
         let journal = journal_path(file);
-        if journal.exists() {
-            let mut reader =
-                std::io::BufReader::new(fs::File::open(journal).map_err(|e| e.to_string())?);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-                    break;
-                }
-                if !line.ends_with('\n') {
-                    return Err("Histórico interrompido durante a gravação. Use Reparar histórico em Recuperação; o original será preservado.".into());
-                }
-                store.apply(serde_json::from_str(&line).map_err(|_| {
-                    "Registro de histórico inválido; restaure um backup antes de salvar"
-                })?);
+        if !starts_with_reset(&journal) {
+            let entries: Vec<HistoryEntry> = crate::storage::read_json(file)?;
+            for mut entry in entries.into_iter().rev() {
+                migrate_entry(&mut entry);
+                store.apply(Event::Upsert {
+                    entry: Box::new(entry),
+                });
             }
         }
+        if journal.exists() {
+            store.replay(&journal)?;
+        }
         Ok(store)
+    }
+    fn replay(&mut self, journal: &std::path::Path) -> Result<(), String> {
+        use std::io::BufRead;
+        let mut reader =
+            std::io::BufReader::new(fs::File::open(journal).map_err(|e| e.to_string())?);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Ok(());
+            }
+            if !line.ends_with('\n') {
+                return Err("Histórico interrompido durante a gravação. Use Reparar histórico; o original será preservado.".into());
+            }
+            self.apply(serde_json::from_str(&line).map_err(|_| {
+                "Registro de histórico inválido; restaure um backup antes de salvar"
+            })?);
+        }
     }
 }
 type Stamp = (
@@ -274,6 +301,124 @@ struct Cached {
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 fn journal_path(file: &std::path::Path) -> PathBuf {
     file.with_extension("events.jsonl")
+}
+fn starts_with_reset(journal: &std::path::Path) -> bool {
+    use std::io::BufRead;
+    let mut line = String::new();
+    fs::File::open(journal)
+        .and_then(|file| std::io::BufReader::new(file).read_line(&mut line))
+        .is_ok()
+        && matches!(serde_json::from_str(&line), Ok(Event::Reset))
+}
+/// Rewrites the journal as one [`Event::Reset`] plus the current entries, so
+/// purged text and superseded versions leave the disk. The new file is read
+/// back and compared before it replaces the old one.
+fn rewrite(file: &std::path::Path, store: &Store) -> Result<(), String> {
+    use std::io::Write;
+    let journal = journal_path(file);
+    let temp = journal.with_extension("compact.tmp");
+    let result = (|| {
+        let mut writer =
+            std::io::BufWriter::new(fs::File::create(&temp).map_err(|e| e.to_string())?);
+        let mut put = |event: &Event| -> Result<(), String> {
+            serde_json::to_writer(&mut writer, event).map_err(|e| e.to_string())?;
+            writer.write_all(b"\n").map_err(|e| e.to_string())
+        };
+        let upsert = |entry: &HistoryEntry| {
+            // The debug snapshot only repeats text already in the run, and no
+            // screen reads it.
+            let mut entry = entry.clone();
+            entry.debug_info = None;
+            for run in &mut entry.pipeline_runs {
+                run.debug_info = None;
+            }
+            Event::Upsert {
+                entry: Box::new(entry),
+            }
+        };
+        put(&Event::Reset)?;
+        // Entries removed by older versions stay recoverable until the user
+        // frees the space explicitly.
+        for (id, entry) in &store.entries {
+            if !store.active.contains(id) {
+                put(&upsert(entry))?;
+                put(&Event::Delete { id: id.clone() })?;
+            }
+        }
+        for entry in store
+            .order
+            .iter()
+            .rev()
+            .filter_map(|id| store.entries.get(id))
+        {
+            put(&upsert(entry))?;
+        }
+        writer
+            .into_inner()
+            .map_err(|e| e.to_string())?
+            .sync_all()
+            .map_err(|e| e.to_string())?;
+        let mut written = Store::default();
+        written.replay(&temp)?;
+        if written.order != store.order || written.entries.len() != store.entries.len() {
+            return Err("A cópia compactada do histórico divergiu; original mantido".into());
+        }
+        fs::rename(&temp, &journal).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        return result;
+    }
+    // Superseded from here on, and may still hold purged text.
+    if file.exists() {
+        crate::storage::replace_without_backup(file, b"[]")?;
+    }
+    for backup in [file.with_extension("bak"), journal.with_extension("bak")] {
+        if backup.exists() {
+            fs::remove_file(backup).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+/// Rewrites the journal when deleted text is still on disk or when most of it
+/// is superseded versions. Cheap when there is nothing to do.
+pub fn compact() -> Result<bool, String> {
+    let _guard = lock().lock();
+    let file = path().ok_or("Diretório de histórico indisponível")?;
+    let mut cache = CACHE.lock();
+    let current = stamp(file);
+    if cache.as_ref().is_none_or(|cached| cached.stamp != current) {
+        *cache = Some(Cached {
+            stamp: current,
+            store: Store::open(file)?,
+        });
+    }
+    let cached = cache.as_mut().ok_or("Histórico indisponível")?;
+    let store = &mut cached.store;
+    if !store.purge_pending && store.stale < 500.max(store.entries.len() / 2) {
+        return Ok(false);
+    }
+    rewrite(file, store)?;
+    store.stale = 0;
+    store.purge_pending = false;
+    cached.stamp = stamp(file);
+    Ok(true)
+}
+/// Compacts off the caller's thread; requests made meanwhile are coalesced.
+pub fn compact_in_background(delay: std::time::Duration) {
+    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
+        match compact() {
+            Ok(true) => log::info!("history: journal compacted"),
+            Ok(false) => {}
+            Err(error) => log::warn!("history: compaction postponed: {error}"),
+        }
+    });
 }
 fn stamp(file: &std::path::Path) -> Stamp {
     let metadata = |path: &std::path::Path| {
@@ -322,7 +467,12 @@ fn mutate(build: impl FnOnce(&Store) -> Result<Event, String>) -> Result<(), Str
         .append(true)
         .open(journal_path(file))
         .map_err(|e| e.to_string())?;
+    let previous_len = journal.metadata().map_err(|e| e.to_string())?.len();
     if let Err(error) = journal.write_all(&bytes).and_then(|_| journal.sync_all()) {
+        // A full disk must not leave half a line that blocks the whole history.
+        let _ = journal
+            .set_len(previous_len)
+            .and_then(|_| journal.sync_all());
         *cache = None;
         return Err(error.to_string());
     }
@@ -425,22 +575,68 @@ pub fn update_text(id: &str, text: &str) -> bool {
 pub fn set_evaluation(id: &str, feedback: &str) -> bool {
     edit_entry(id, |entry| entry.evaluation = Some(feedback.into()))
 }
+/// Permanently deletes entries with their audio. An entry whose audio cannot
+/// be removed stays in the history so the user can try again.
+fn purge(entries: Vec<HistoryEntry>) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    let mut failure = None;
+    for entry in &entries {
+        match crate::maintenance::remove_entry_audio(entry) {
+            Ok(()) => ids.push(entry.id.clone()),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if !ids.is_empty() {
+        let purged = ids.clone();
+        mutate(move |_| Ok(Event::Purge { ids: purged }))?;
+        compact_in_background(std::time::Duration::from_secs(1));
+    }
+    match failure {
+        Some(error) => Err(format!(
+            "{} de {} áudios não puderam ser apagados e continuam no histórico: {error}",
+            entries.len() - ids.len(),
+            entries.len()
+        )),
+        None => Ok(ids),
+    }
+}
 pub fn clear() -> Result<(), String> {
-    mutate(|_| Ok(Event::Clear))?;
-    crate::insights::enqueue_clear();
+    let entries = try_load_all()?;
+    let before = entries.len();
+    let result = purge(entries);
+    match &result {
+        Ok(ids) if ids.len() == before => crate::insights::enqueue_clear(),
+        // Partially cleared: startup reconciliation drops the missing ids.
+        _ => log::warn!("history: some entries could not be cleared"),
+    }
+    result.map(|_| ())
+}
+pub fn delete_entry(id: &str) -> Result<(), String> {
+    let entry = get(id).ok_or("Entrada não encontrada")?;
+    purge(vec![entry])?;
+    crate::insights::enqueue_remove(id);
     Ok(())
 }
-pub fn delete_entry(id: &str) -> bool {
-    let result = mutate(|store| {
-        if !store.active.contains(id) {
-            return Err("Entrada não encontrada".into());
-        }
-        Ok(Event::Delete { id: id.into() })
-    });
-    if result.is_ok() {
-        crate::insights::enqueue_remove(id);
+/// Every stored entry and whether it is still in the user's history.
+pub fn all_with_state() -> Result<Vec<(HistoryEntry, bool)>, String> {
+    access(|store| {
+        store
+            .entries
+            .values()
+            .map(|entry| (entry.clone(), store.active.contains(&entry.id)))
+            .collect()
+    })
+}
+/// Purges what older versions only hid when the user deleted it.
+pub fn purge_hidden() -> Result<usize, String> {
+    let hidden: Vec<HistoryEntry> = all_with_state()?
+        .into_iter()
+        .filter_map(|(entry, active)| (!active).then_some(entry))
+        .collect();
+    if hidden.is_empty() {
+        return Ok(0);
     }
-    result.is_ok()
+    purge(hidden).map(|ids| ids.len())
 }
 #[derive(serde::Serialize)]
 pub struct Page {
@@ -693,6 +889,43 @@ mod tests {
             fs::read(&file).unwrap(),
             serde_json::to_vec_pretty(&vec![legacy_entry()]).unwrap()
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn purged_text_leaves_the_disk_and_older_deletions_survive_a_rewrite() {
+        let dir = std::env::temp_dir().join(format!("sonora-purge-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("history.json");
+        let entry = |id: &str, text: &str| {
+            let mut entry = legacy_entry();
+            entry.id = id.into();
+            entry.text = text.into();
+            entry
+        };
+        let legacy = vec![entry("keep-new", "fica"), entry("secret", "SEGREDO")];
+        crate::storage::write_json(&file, &legacy).unwrap();
+        crate::storage::write_json(&file, &legacy).unwrap(); // creates history.bak
+        let mut store = Store::open(&file).unwrap();
+        store.apply(Event::Upsert {
+            entry: Box::new(entry("hidden", "oculto")),
+        });
+        store.apply(Event::Delete {
+            id: "hidden".into(),
+        });
+        store.apply(Event::Purge {
+            ids: vec!["secret".into()],
+        });
+        assert!(store.purge_pending);
+        rewrite(&file, &store).unwrap();
+        for item in fs::read_dir(&dir).unwrap() {
+            let bytes = fs::read(item.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("SEGREDO"));
+        }
+        let reopened = Store::open(&file).unwrap();
+        assert_eq!(reopened.order, vec!["keep-new".to_string()]);
+        assert_eq!(reopened.entries["hidden"].text, "oculto");
+        assert!(!reopened.active.contains("hidden"));
+        assert!(!reopened.purge_pending);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

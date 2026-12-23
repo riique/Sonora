@@ -97,6 +97,57 @@ pub fn save_original(id: &str, ext: &str, bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// Finds the audio of a history entry even after its folder was renamed or
+/// moved: the stored path first, then the same file name in the current audio
+/// directories. Recovery copies are not considered.
+pub fn locate_saved(stored: &str) -> Option<PathBuf> {
+    let stored = PathBuf::from(stored);
+    if stored.is_file() {
+        return Some(stored);
+    }
+    let name = stored.file_name()?;
+    [effective_directory(), default_directory()]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Audio usable for playback, retry and evaluation. Falls back to the
+/// recovery copy of the recording when the saved file is gone.
+pub fn locate(entry: &crate::models::HistoryEntry) -> Option<PathBuf> {
+    entry
+        .audio_path
+        .as_deref()
+        .and_then(locate_saved)
+        .or_else(|| {
+            crate::maintenance::recovery_files(entry)
+                .into_iter()
+                .find(|path| path.is_file())
+        })
+}
+
+/// Deletes a saved audio and its unprocessed sidecar.
+pub fn remove(path: &std::path::Path) -> Result<(), String> {
+    let _guard = lock().lock();
+    for file in [Some(path.to_path_buf()), original_sidecar_path(path)]
+        .into_iter()
+        .flatten()
+    {
+        remove_if_present(&file)?;
+    }
+    Ok(())
+}
+
+pub fn remove_if_present(file: &std::path::Path) -> Result<(), String> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn original_sidecar_path(canonical: &std::path::Path) -> Option<PathBuf> {
     let stem = canonical.file_stem()?.to_string_lossy();
     let extension = canonical.extension()?.to_string_lossy();
@@ -114,7 +165,7 @@ pub fn read(path: &str) -> Result<Vec<u8>, String> {
 /// Voice Insights uses this path so capture-level metrics describe the input,
 /// while transcription continues to use the canonical processed file.
 pub fn read_original_or_canonical(path: &str) -> Result<Vec<u8>, String> {
-    let canonical = PathBuf::from(path);
+    let canonical = locate_saved(path).unwrap_or_else(|| PathBuf::from(path));
     if let Some(original) = original_sidecar_path(&canonical) {
         if original.is_file() {
             return fs::read(&original).map_err(|e| {
@@ -126,7 +177,7 @@ pub fn read_original_or_canonical(path: &str) -> Result<Vec<u8>, String> {
             });
         }
     }
-    read(path)
+    read(&canonical.to_string_lossy())
 }
 
 /// Maps a file extension to the MIME type sent to the transcription engines.

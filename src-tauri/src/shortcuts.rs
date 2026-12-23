@@ -1,14 +1,12 @@
-use crate::audio::{cancel_capture, start_capture, stop_capture};
-use crate::models::{event_names, RecordingPhase, RecordingToggle, SharedState, ShortcutConfig};
+use crate::audio::{cancel_capture, start_capture, stop_capture, CaptureEnd};
+use crate::models::{
+    event_names, RecordingPhase, RecordingStatus, RecordingToggle, SharedState, ShortcutConfig,
+};
 use parking_lot::Mutex;
+use std::sync::atomic::Ordering;
 use std::{fs, path::PathBuf, sync::OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-
-/// Default shortcut strings, mirrored by [`ShortcutConfig::default`]. Parsed by
-/// the `global-hotkey` crate via `TryFrom<&str>` for `Shortcut`.
-pub const SHORTCUT_TOGGLE: &str = "Control+B";
-pub const SHORTCUT_CANCEL: &str = "Control+Q";
 
 static SHORTCUTS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static SHORTCUTS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -104,11 +102,10 @@ fn wait_for_first_signal(
 /// `recording-started` event is emitted only after CPAL confirms that the input
 /// stream is running, so the UI is a reliable cue that speech is being captured.
 ///
-/// **All blocking work** â€” COM microphone unmute, CPAL device acquisition,
-/// stream playback â€” is dispatched to a background `std::thread::spawn` so
-/// the Tauri event loop stays responsive. If the background work fails,
-/// the recording state is reverted and a `recording-cancelled` event is
-/// emitted.
+/// **All blocking work** (CPAL device acquisition, stream playback) is
+/// dispatched to a background `std::thread::spawn` so the Tauri event loop
+/// stays responsive. If the background work fails, the recording state is
+/// reverted and a `recording-cancelled` event is emitted.
 pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
     match state.toggle_recording_lifecycle() {
         RecordingToggle::Start(status) => {
@@ -127,7 +124,7 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
                     e
                 );
             }
-            // Heavy work (COM unmute + CPAL device open) runs off the main
+            // Heavy work (CPAL device open) runs off the main
             // thread to prevent AppHang when drivers stall.
             let app_bg = app.clone();
             let state_bg = state.clone();
@@ -136,10 +133,8 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
             std::thread::spawn(move || {
                 let start_requested_at = std::time::Instant::now();
 
-                // Respect the endpoint mute chosen by the user.
                 let capture_result =
                     start_capture(&state_bg, generation, &session_id, start_requested_at);
-                let was_muted = false;
 
                 match capture_result {
                     Ok(health) => {
@@ -190,9 +185,8 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
                             "shortcut: live audio-level emitter started for gadget waveform"
                         );
                         log::info!(
-                            "shortcut: capture ready in {}ms (mic_was_muted={})",
-                            start_requested_at.elapsed().as_millis(),
-                            was_muted
+                            "shortcut: capture ready in {}ms",
+                            start_requested_at.elapsed().as_millis()
                         );
                     }
                     Err(e) => {
@@ -207,7 +201,7 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
                         }
                         state_bg.clear_recording_start();
                         let failed_status = state_bg.recording_capture_failed(generation);
-                        cancel_capture(&state_bg);
+                        cancel_capture(&state_bg, CaptureEnd::Discard);
                         if failed_status
                             .as_ref()
                             .is_some_and(|status| status.phase == RecordingPhase::Idle)
@@ -226,6 +220,8 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
                                     ee
                                 );
                             }
+                            // Shown after the lifecycle events, which reset the gadget.
+                            let _ = app_bg.emit("capture-error", e.to_string());
                         }
                     }
                 }
@@ -233,45 +229,7 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
             true
         }
         RecordingToggle::Stop(status) => {
-            log::info!(
-                "shortcut: stop recording generation={} session={}",
-                status.generation,
-                status.session_id.as_deref().unwrap_or("-")
-            );
-            state.clear_recording_start();
-            // A global shortcut does not activate Sonora, so this captures the
-            // exact app/window where the user requested stop. Delivery remains
-            // tied to this HWND even when it lives on another monitor.
-            let delivery_target = crate::context::capture_foreground_target();
-            if let Err(e) = app.emit(event_names::RECORDING_STOPPED, &status) {
-                log::warn!("failed to emit {}: {}", event_names::RECORDING_STOPPED, e);
-            }
-            let state_clone = state.clone();
-            let app_clone = app.clone();
-            let generation = status.generation;
-            tauri::async_runtime::spawn(async move {
-                while state_clone.recording_capture_start_pending(generation) {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                let lease = state_clone.capture_lease.lock().take();
-                if let Some(lease) = lease {
-                    tokio::select! { biased;
-                        _ = lease.cancelled() => { cancel_capture(&state_clone); let _ = app_clone.emit("operation-cancelled", lease.id); }
-                        _ = stop_capture(&state_clone, delivery_target) => {}
-                    }
-                }
-
-                let finished = state_clone.finish_recording_stop(generation);
-                if let Err(error) = app_clone.emit(event_names::RECORDING_IDLE, &finished) {
-                    log::warn!("failed to emit {}: {}", event_names::RECORDING_IDLE, error);
-                }
-                log::info!(
-                    "shortcut: recording lifecycle finished generation={} revision={} phase={:?}",
-                    finished.generation,
-                    finished.revision,
-                    finished.phase
-                );
-            });
+            finish_recording(app, state, status);
             false
         }
         RecordingToggle::Busy(status) => {
@@ -286,19 +244,82 @@ pub fn handle_toggle(app: &AppHandle, state: &SharedState) -> bool {
     }
 }
 
+/// Transcribes what was recorded so far. Does nothing when not recording.
+pub fn handle_stop(app: &AppHandle, state: &SharedState) {
+    if let Some(status) = state.request_recording_stop() {
+        finish_recording(app, state, status);
+    }
+}
+
+/// Runs the stop half of the lifecycle: transcription, delivery and idle.
+fn finish_recording(app: &AppHandle, state: &SharedState, status: RecordingStatus) {
+    log::info!(
+        "shortcut: stop recording generation={} session={}",
+        status.generation,
+        status.session_id.as_deref().unwrap_or("-")
+    );
+    state.clear_recording_start();
+    // A global shortcut does not activate Sonora, so this captures the
+    // exact app/window where the user requested stop. Delivery remains
+    // tied to this HWND even when it lives on another monitor.
+    let delivery_target = crate::context::capture_foreground_target();
+    if let Err(e) = app.emit(event_names::RECORDING_STOPPED, &status) {
+        log::warn!("failed to emit {}: {}", event_names::RECORDING_STOPPED, e);
+    }
+    let state_clone = state.clone();
+    let app_clone = app.clone();
+    let generation = status.generation;
+    tauri::async_runtime::spawn(async move {
+        while state_clone.recording_capture_start_pending(generation) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let lease = state_clone.capture_lease.lock().take();
+        if let Some(lease) = lease {
+            tokio::select! { biased;
+                _ = lease.cancelled() => { cancel_capture(&state_clone, CaptureEnd::Preserve); let _ = app_clone.emit("operation-cancelled", lease.id); }
+                _ = stop_capture(&state_clone, delivery_target) => {}
+            }
+        }
+
+        let finished = state_clone.finish_recording_stop(generation);
+        if let Err(error) = app_clone.emit(event_names::RECORDING_IDLE, &finished) {
+            log::warn!("failed to emit {}: {}", event_names::RECORDING_IDLE, error);
+        }
+        log::info!(
+            "shortcut: recording lifecycle finished generation={} revision={} phase={:?}",
+            finished.generation,
+            finished.revision,
+            finished.phase
+        );
+    });
+}
+
+/// Ends a recording whose microphone or disk failed. The audio is kept and
+/// offered in "Gravações interrompidas".
+pub fn handle_capture_fault(app: &AppHandle, state: &SharedState, error: &str) {
+    log::error!("capture: interrupted: {error}");
+    if end_recording(app, state, CaptureEnd::Preserve) {
+        let _ = app.emit("capture-error", error);
+    }
+}
+
 /// Core cancel logic shared by the IPC command path and the global
 /// `<Ctrl+Q>` panic shortcut handler. Forces the recording flag to
 /// false, tears down the stream, discards the buffer without
 /// producing any WAV output and emits the `recording-cancelled`
 /// event so the UI resets the timer to 00:00.
 pub fn handle_cancel(app: &AppHandle, state: &SharedState) {
-    if state.operations.status().is_some_and(|job| {
-        matches!(
-            job.kind.as_str(),
-            "import" | "export" | "archive" | "history-edit" | "voice-profile"
-        )
-    }) {
-        return;
+    end_recording(app, state, CaptureEnd::Discard);
+}
+
+/// Returns whether a recording was ended by this call.
+fn end_recording(app: &AppHandle, state: &SharedState, end: CaptureEnd) -> bool {
+    if state
+        .operations
+        .status()
+        .is_some_and(|job| !job.cancellable())
+    {
+        return false;
     }
     state.operations.cancel();
     if state
@@ -308,10 +329,10 @@ pub fn handle_cancel(app: &AppHandle, state: &SharedState) {
     {
         state.test_stream.lock().take();
         state.test_lease.lock().take();
-        return;
+        return false;
     }
     if state.recording_status().phase == RecordingPhase::Stopping {
-        return;
+        return false;
     }
 
     let status = state.request_recording_cancel();
@@ -321,11 +342,11 @@ pub fn handle_cancel(app: &AppHandle, state: &SharedState) {
             status.generation,
             status.phase
         );
-        return;
+        return false;
     }
     state.clear_recording_start();
 
-    cancel_capture(state);
+    cancel_capture(state, end);
 
     log::info!(
         "shortcut: cancel recording generation={} session={}",
@@ -345,6 +366,7 @@ pub fn handle_cancel(app: &AppHandle, state: &SharedState) {
             log::warn!("failed to emit {}: {}", event_names::RECORDING_IDLE, error);
         }
     }
+    true
 }
 
 fn recording_active(state: &SharedState) -> bool {
@@ -360,6 +382,9 @@ fn recording_active(state: &SharedState) -> bool {
 /// while a recording is already running.
 fn on_record_key(app: &AppHandle, state: &SharedState, pressed: bool, command: bool) {
     let hold = state.shortcuts.read().hold_to_talk;
+    if command {
+        state.command_key_down.store(pressed, Ordering::Release);
+    }
     let active = recording_active(state);
     let should_toggle = match (hold, pressed) {
         (false, true) => true,
@@ -380,6 +405,10 @@ fn on_record_key(app: &AppHandle, state: &SharedState, pressed: bool, command: b
 /// Copies the current selection (restoring the user's clipboard afterwards),
 /// then starts a recording whose transcript is treated as an instruction.
 fn start_voice_command(app: &AppHandle, state: &SharedState) {
+    // Reading the selection takes a moment; a second press must not stack.
+    if state.command_starting.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let app = app.clone();
     let state = state.clone();
     std::thread::spawn(move || {
@@ -393,25 +422,42 @@ fn start_voice_command(app: &AppHandle, state: &SharedState) {
         let main_state = state.clone();
         if app
             .run_on_main_thread(move || {
+                main_state.command_starting.store(false, Ordering::Release);
+                // In hold mode a quick tap is already over: starting now would
+                // record with no key left to release.
+                let released = main_state.shortcuts.read().hold_to_talk
+                    && !main_state.command_key_down.load(Ordering::Acquire);
+                if released || recording_active(&main_state) {
+                    main_state.command_request.lock().take();
+                    return;
+                }
                 if !handle_toggle(&main_app, &main_state) {
                     main_state.command_request.lock().take();
                 }
             })
             .is_err()
         {
+            state.command_starting.store(false, Ordering::Release);
             state.command_request.lock().take();
         }
     });
 }
 
 fn capture_selection() -> Option<String> {
+    // Without a full copy of the clipboard, leave it alone and dictate a new text.
+    let previous = crate::clipboard_snapshot::Snapshot::take()?;
+    let selection = copy_selection();
+    previous.restore();
+    selection
+}
+
+fn copy_selection() -> Option<String> {
     use enigo::{
         Direction::{Click, Press, Release},
         Enigo, Key, Keyboard, Settings,
     };
     let mut clipboard = arboard::Clipboard::new().ok()?;
-    let previous = clipboard.get_text().ok();
-    let _ = clipboard.clear();
+    clipboard.clear().ok()?;
     let mut enigo = Enigo::new(&Settings::default()).ok()?;
     // The command shortcut is usually still physically held (Ctrl+Shift+B):
     // release Shift/Alt first so the app receives Ctrl+C, not Ctrl+Shift+C.
@@ -426,73 +472,114 @@ fn capture_selection() -> Option<String> {
     let _ = enigo.key(Key::Control, Release);
     copied.ok()?;
     std::thread::sleep(std::time::Duration::from_millis(180));
-    let selection = clipboard
+    clipboard
         .get_text()
         .ok()
-        .filter(|text| !text.trim().is_empty());
-    match previous {
-        Some(previous) => {
-            let _ = clipboard.set_text(previous);
-        }
-        None => {
-            let _ = clipboard.clear();
-        }
-    }
-    selection
+        .filter(|text| !text.trim().is_empty())
 }
 
-/// Registers the global shortcuts. The handler closures clone the
-/// `SharedState` handle so they can drive the audio pipeline without the
-/// `State<'_>` injection (which is only valid inside a `#[tauri::command]`).
-///
-/// An invalid or already-claimed combination surfaces as
-/// [`ShortcutError::Register`], which the caller uses to validate a rebind.
-pub fn register_all(app: &AppHandle, config: &ShortcutConfig) -> Result<(), ShortcutError> {
-    let toggle = config.toggle.as_str();
-    let cancel = config.cancel.as_str();
+fn register(
+    app: &AppHandle,
+    shortcut: &str,
+    handler: impl Fn(&AppHandle, &SharedState, bool) + Send + Sync + 'static,
+) -> Result<(), ShortcutError> {
     app.global_shortcut()
-        .on_shortcut(toggle, move |app_h, _sc, event| {
-            let s = app_h.state::<SharedState>().inner().clone();
-            on_record_key(app_h, &s, event.state == ShortcutState::Pressed, false);
+        .on_shortcut(shortcut, move |app, _shortcut, event| {
+            let state = app.state::<SharedState>().inner().clone();
+            handler(app, &state, event.state == ShortcutState::Pressed);
         })
-        .map_err(|e| ShortcutError::Register {
-            shortcut: toggle.to_string(),
-            source: e,
-        })?;
-
-    app.global_shortcut()
-        .on_shortcut(cancel, move |app_h, _sc, event| {
-            if event.state == ShortcutState::Pressed {
-                let s = app_h.state::<SharedState>().inner().clone();
-                handle_cancel(app_h, &s);
-            }
+        .map_err(|source| ShortcutError::Register {
+            shortcut: shortcut.to_string(),
+            source,
         })
-        .map_err(|e| ShortcutError::Register {
-            shortcut: cancel.to_string(),
-            source: e,
-        })?;
+}
 
-    let command = config.command.trim();
-    if !command.is_empty() {
-        app.global_shortcut()
-            .on_shortcut(command, move |app_h, _sc, event| {
-                let s = app_h.state::<SharedState>().inner().clone();
-                on_record_key(app_h, &s, event.state == ShortcutState::Pressed, true);
-            })
-            .map_err(|e| ShortcutError::Register {
-                shortcut: command.to_string(),
-                source: e,
-            })?;
+fn register_toggle(app: &AppHandle, config: &ShortcutConfig) -> Result<(), ShortcutError> {
+    register(app, &config.toggle, |app, state, pressed| {
+        on_record_key(app, state, pressed, false)
+    })
+}
+
+fn register_command(app: &AppHandle, config: &ShortcutConfig) -> Result<(), ShortcutError> {
+    match config.command.trim() {
+        "" => Ok(()),
+        command => register(app, command, |app, state, pressed| {
+            on_record_key(app, state, pressed, true)
+        }),
     }
+}
 
-    log::info!(
-        "global shortcuts registered: {} / {} / command {} (hold_to_talk={})",
-        toggle,
-        cancel,
-        if command.is_empty() { "off" } else { command },
-        config.hold_to_talk
-    );
-    Ok(())
+fn register_cancel(app: &AppHandle, config: &ShortcutConfig) -> Result<(), ShortcutError> {
+    register(app, &config.cancel, |app, state, pressed| {
+        if pressed {
+            handle_cancel(app, state);
+        }
+    })
+}
+
+/// Validates a whole configuration by registering it. The cancel shortcut is
+/// released again by [`sync_cancel_shortcut`] while there is nothing to cancel.
+fn register_all(app: &AppHandle, config: &ShortcutConfig) -> Result<(), ShortcutError> {
+    register_toggle(app, config)?;
+    register_command(app, config)?;
+    register_cancel(app, config)
+}
+
+/// Registers the saved shortcuts at startup. One that is taken by another
+/// program does not prevent the others; the failures are shown to the user.
+pub fn register_at_startup(app: &AppHandle, state: &SharedState) {
+    let config = state.shortcuts.read().clone();
+    let failures: Vec<String> = [
+        (&config.toggle, register_toggle(app, &config)),
+        (&config.command, register_command(app, &config)),
+    ]
+    .into_iter()
+    .filter_map(|(shortcut, result)| {
+        let error = result.err()?;
+        log::error!("shortcuts: {error}");
+        Some(shortcut.clone())
+    })
+    .collect();
+    *state.shortcut_errors.lock() = failures;
+
+    let (app, state_ref) = (app.clone(), std::sync::Arc::downgrade(state));
+    state.operations.on_change(move || {
+        if let Some(state) = state_ref.upgrade() {
+            sync_cancel_shortcut(&app, &state);
+        }
+    });
+}
+
+static CANCEL_SYNC: Mutex<()> = Mutex::new(());
+
+/// Holds the cancel shortcut only while something can be cancelled, so
+/// `Ctrl+Q` keeps closing other programs the rest of the time.
+///
+/// Runs on its own thread: the shortcut plugin keeps its table locked while a
+/// shortcut handler runs, and most changes start inside one.
+fn sync_cancel_shortcut(app: &AppHandle, state: &SharedState) {
+    let (app, state) = (app.clone(), state.clone());
+    std::thread::spawn(move || {
+        let _serial = CANCEL_SYNC.lock();
+        // Decided here, not by the caller, so the last change always wins.
+        let wanted = state
+            .operations
+            .status()
+            .is_some_and(|job| job.cancellable());
+        let config = state.shortcuts.read().clone();
+        let held = app.global_shortcut().is_registered(config.cancel.as_str());
+        let result = match (wanted, held) {
+            (true, false) => register_cancel(&app, &config).map_err(|error| error.to_string()),
+            (false, true) => app
+                .global_shortcut()
+                .unregister(config.cancel.as_str())
+                .map_err(|error| error.to_string()),
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            log::warn!("shortcuts: cancel shortcut: {error}");
+        }
+    });
 }
 
 /// Rebinds the recording shortcuts at runtime: clears all current
@@ -526,6 +613,16 @@ pub fn apply_new(
         return Err("cada atalho precisa ser diferente dos outros".to_string());
     }
 
+    // Whatever happens below, leave the cancel shortcut in the right state.
+    struct SyncOnExit<'a>(&'a AppHandle, &'a SharedState);
+    impl Drop for SyncOnExit<'_> {
+        fn drop(&mut self) {
+            sync_cancel_shortcut(self.0, self.1);
+        }
+    }
+    let _sync = SyncOnExit(app, state);
+    let _serial = CANCEL_SYNC.lock();
+
     // Start from a clean slate so the previous combinations are released.
     let _ = app.global_shortcut().unregister_all();
 
@@ -539,6 +636,7 @@ pub fn apply_new(
                 return Err(error);
             }
             *state.shortcuts.write() = cfg.clone();
+            state.shortcut_errors.lock().clear();
             log::info!(
                 "shortcuts: rebound to {} / {} / {}",
                 cfg.toggle,

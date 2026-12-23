@@ -1,0 +1,6 @@
+# One Rust version for every machine and for the CI. Update it on purpose, and
+# keep `rust-version` in src-tauri/Cargo.toml in step.
+[toolchain]
+channel = "1.97.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

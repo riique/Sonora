@@ -3,6 +3,9 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "check_for_update",
+            "get_shortcut_errors",
+            "get_reclaimable_space",
+            "reclaim_space",
             "install_update",
             "get_feature_settings",
             "set_feature_settings",

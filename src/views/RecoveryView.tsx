@@ -5,7 +5,7 @@ import { Button } from "../components/ui/Button";
 
 export interface RecoveryAudio { id: string; bytes: number }
 
-/** Interrupted recordings (the app closed or crashed mid-dictation). */
+/** Interrupted recordings (the app closed, or the microphone or disk failed). */
 export function useRecoveryAudio() {
   const [items, setItems] = useState<RecoveryAudio[]>([]);
 

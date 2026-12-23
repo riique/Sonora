@@ -371,21 +371,21 @@ pub fn spawn_supervisor(state: Arc<AppState>) {
         .expect("spawn mic-ready supervisor");
 }
 
-/// When following the Windows default device, reports a changed default.
+/// Reports a changed Windows default, or a configured microphone that came
+/// back while its stream was running on the default one.
 fn default_device_changed(state: &AppState) -> Option<&'static str> {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    let current = {
+    use cpal::traits::DeviceTrait;
+    let (configured, current) = {
         let slot = state.audio_stream.lock();
         let stream = slot.as_ref()?;
-        if stream.configured_device.is_some() {
+        if stream.configured_device.as_ref() == Some(&stream.device_name) {
             return None;
         }
-        stream.device_name.clone()
+        (stream.configured_device.clone(), stream.device_name.clone())
     };
-    let default = cpal::default_host()
-        .default_input_device()
+    let wanted = crate::audio::find_input_device(configured.as_deref())
         .and_then(|device| device.name().ok())?;
-    (default != current).then_some("Windows default input changed")
+    (wanted != current).then_some("another microphone should be used now")
 }
 
 #[cfg(test)]

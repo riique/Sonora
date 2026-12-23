@@ -1,22 +1,16 @@
-# Dados, recuperação e distribuição — 1.0.34
+# Dados, recuperação e distribuição
 
 ## Recuperação cotidiana
 
-Diagnóstico e recuperação verifica presença do dispositivo, configuração da rota principal e integridade dos arquivos locais. Ele não grava áudio, valida chaves pela rede nem atesta permissões do microfone. A captura aceita até 15 minutos; um WAV incremental permite recuperar frames completos após falha ou cancelamento. Retomar uma transcrição envia áudio aos provedores configurados, somente por ação do usuário.
+Diagnóstico e recuperação verifica presença do dispositivo, configuração da rota principal e integridade dos arquivos locais. Ele não grava áudio, valida chaves pela rede nem atesta permissões do microfone. A captura aceita até 15 minutos; ao chegar ao limite, o ditado é encerrado e transcrito. Um WAV incremental permite recuperar o áudio se o app, o microfone ou o disco falhar. Descartar uma gravação em andamento apaga o áudio dela. Retomar uma transcrição envia áudio aos provedores configurados, somente por ação do usuário.
 
 Cancelar um ditado interrompe o trabalho local. Chamadas já recebidas pelo provedor podem ter sido processadas ou cobradas. Importação, exportação, arquivamento e geração do Voice Profile aguardam conclusão; a interface não oferece cancelamento dessas operações.
 
-Excluir um ditado o remove da lista ativa, mantendo texto e áudio restauráveis. Não há expurgo automático. O arquivamento de áudio é explícito: copia para uma pasta escolhida, verifica o conteúdo, grava o novo vínculo no histórico e só então remove o arquivo original das pastas atuais do aplicativo. Sidecars de áudio original e gravações de recuperação continuam preservados. Mantenha a pasta de arquivo acessível para reproduzir ou retranscrever.
+Excluir um ditado apaga de vez o texto e as cópias do áudio. O histórico (`history.events.jsonl`) é regravado sem ele logo depois; se o app fechar antes, a limpeza termina na próxima abertura. Um áudio que não puder ser apagado mantém o ditado no histórico, para tentar de novo.
 
-## Backup portátil
+Cada gravação fica em `audio/recovery` até o ditado entrar no histórico com o áudio salvo; então a cópia é removida. Quando ela é o único áudio de um ditado, continua guardada e é usada para ouvir e retranscrever. **Histórico › ⋯ › Liberar espaço** remove cópias repetidas, gravações descartadas e sobras de versões antigas, sempre depois de mostrar a lista.
 
-Exporte para um novo arquivo JSON. Inclui histórico ativo e removido, notas, vocabulário, snippets, Styles e preferências. Chaves de API nunca entram no backup portátil. Marque a opção de áudio para criar a pasta de mesmo nome com extensão `.media`; mantenha JSON e pasta juntos. Áudios ainda sem entrada no histórico permanecem na recuperação local e devem ser preservados em um backup completo do AppData.
-
-Na importação, IDs existentes são preservados. Notas, snippets, vocabulário e Styles são mesclados; destino, privacidade, provedor e atalhos ativos continuam os desta instalação. Áudios são copiados para uma nova pasta local e vinculados às respectivas entradas. A importação valida todos os metadados e caminhos de mídia antes de gravar. O limite dos metadados é 256 MiB; cada mídia aceita até 350 MiB.
-
-Antes da importação, `before-import-<timestamp>/` preserva os arquivos originais. Uma falha entre arquivos pode exigir restauração desse checkpoint: encerre o aplicativo, preserve o estado atual, copie os arquivos do checkpoint para o AppData e só então remova `import-in-progress.json`. Não misture arquivos de checkpoints diferentes. A última transação JSONL incompleta pode ser reparada pela interface; o conteúdo original fica em `.bak`. Corrupção anterior exige restauração de backup.
-
-As chaves existentes migram para DPAPI da conta Windows após verificação criptográfica. A cópia `.migration.dpapi` é criptografada. DPAPI não é portátil para outra conta/máquina e não protege contra código já executado com a autoridade do próprio usuário. Um antigo `browser-context.json`, se presente, vira uma cópia DPAPI verificada antes da remoção do arquivo em claro.
+Depois da primeira regravação, o histórico não abre em versões anteriores a esta. Guarde uma cópia do AppData antes de voltar de versão.
 
 ## Benchmark offline
 
@@ -26,7 +20,7 @@ Cada linha contém `reference`, `hypothesis`, termos literais opcionais e, quand
 
 ## Qualificação e distribuição
 
-Ambiente qualificado: Windows x64, Node 24 e Rust 1.97.1. `npm run lint` executa TypeScript estrito e contratos de versões, CSP e capabilities. A CI também roda testes, clippy sem warnings, scanners e Tauri build. O workflow usa ações fixadas por commit, permissão de leitura e apenas artefatos da execução; não publica release automaticamente.
+Ambiente qualificado: Windows x64, Node 24 e Rust 1.97.1. `npm run lint` executa TypeScript estrito e contratos de versões, CSP e capabilities. A CI também roda testes, clippy sem warnings, scanners e Tauri build. O workflow usa ações fixadas por commit. Um push na `main` publica a versão assinada somente se todas as checagens passarem.
 
 Os installers e `SHA256SUMS.txt` permitem conferir integridade. Um checksum sozinho não atesta a identidade do editor. Authenticode requer certificado de distribuição do proprietário, ausente nesta conta na qualificação de 2026-09-04. Não foi criada assinatura fictícia. Para distribuição pública, assine EXE/MSI/NSIS pelo processo de custódia do certificado e verifique a cadeia e o timestamp antes de publicar.
 

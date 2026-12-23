@@ -57,6 +57,20 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
+/// Replaces a file atomically without keeping the previous content, for data
+/// the user asked to delete.
+pub fn replace_without_backup(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp = path.with_extension("replace.tmp");
+    let result = fs::File::create(&temp)
+        .and_then(|mut file| file.write_all(bytes).and_then(|_| file.sync_all()))
+        .and_then(|_| fs::rename(&temp, path))
+        .map_err(|e| e.to_string());
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
     if path.exists() {
         let _: serde_json::Value = read_json(path)?;

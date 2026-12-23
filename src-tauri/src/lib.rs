@@ -4,6 +4,7 @@ pub mod audio;
 pub mod audio_processing;
 pub mod audio_store;
 pub mod capture_spool;
+pub mod clipboard_snapshot;
 pub mod commands;
 pub mod context;
 pub mod elevation;
@@ -13,7 +14,6 @@ pub mod insights;
 pub mod insights_intelligence;
 pub mod learning;
 pub mod maintenance;
-pub mod mic_control;
 pub mod mic_ready;
 pub mod models;
 pub mod openrouter;
@@ -1182,69 +1182,57 @@ fn init_logging() {
     let _ = builder.try_init();
 }
 
-/// Installs a Windows vectored exception handler that dumps any *native*
-/// (non-Rust-panic) fatal exception — access violation, stack overflow,
-/// illegal instruction, etc. — to `crash.log` before the process is torn
-/// down. Rust's `std::panic` hook (set in [`run`]) only catches panics; a
-/// native crash otherwise leaves no in-app forensic trail (only a Windows
-/// WER report, which is hard to read). The handler returns
-/// `EXCEPTION_CONTINUE_SEARCH` so the default OS handler still runs and
-/// produces its WER report — we just log first.
+const MAX_CRASH_LOG_BYTES: u64 = 1024 * 1024;
+
+/// Appends one record to `crash.log`, keeping a single previous file.
+fn append_crash_log(message: &str) {
+    use std::io::Write;
+    let Some(dir) = logs_dir() else { return };
+    let path = dir.join("crash.log");
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_CRASH_LOG_BYTES) {
+        let _ = std::fs::rename(&path, dir.join("crash.1.log"));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "--- {} ---\n{message}\n",
+            crate::pipeline_run::epoch_ms() / 1000
+        );
+    }
+}
+
+/// Records native crashes (access violation, illegal instruction, ...) in
+/// `crash.log`. Rust's panic hook does not see them.
+///
+/// Uses the unhandled-exception filter, not a vectored handler: the latter
+/// also sees every exception that Windows, WebView2 and COM raise and handle
+/// internally, which filled the log with crashes that never happened. Windows
+/// Error Reporting still runs afterwards.
 #[cfg(target_os = "windows")]
 fn install_native_crash_handler() {
     use windows::Win32::System::Diagnostics::Debug::{
-        AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+        SetUnhandledExceptionFilter, EXCEPTION_POINTERS,
     };
 
-    unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
-        // EXCEPTION_CONTINUE_SEARCH (0): let the default handler run after us.
+    unsafe extern "system" fn handler(info: *const EXCEPTION_POINTERS) -> i32 {
         const CONTINUE_SEARCH: i32 = 0;
-        if info.is_null() {
-            return CONTINUE_SEARCH;
-        }
-        // SAFETY: the OS guarantees `info` is valid for the duration of the
-        // handler call. We only read from it.
-        let pointers = unsafe { &*info };
-        let rec_ptr = pointers.ExceptionRecord;
-        if rec_ptr.is_null() {
-            return CONTINUE_SEARCH;
-        }
-        let record = unsafe { &*rec_ptr };
-        // Use Debug repr for the code/NTSTATUS and `:p` for the address so we
-        // never depend on the exact ABI types. Best-effort file write —
-        // allocating inside an exception handler can deadlock if the exception
-        // happened in the heap, but for the common access-violation / stack-
-        // overflow cases this completes and is invaluable for diagnosis.
-        let code = format!("{:?}", record.ExceptionCode);
-        let addr = format!("{:p}", record.ExceptionAddress);
-        let msg = format!(
-            "[NATIVE EXCEPTION] code={} addr={}\nBacktrace: <not captured; see Windows WER report>\n",
-            code, addr
-        );
-        log::error!("{}", msg.trim());
-        if let Some(dir) = logs_dir() {
-            let log_path = dir.join("crash.log");
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-            {
-                use std::io::Write;
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                let _ = writeln!(f, "--- {} ---\n{}", ts, msg);
-            }
+        // SAFETY: the OS passes pointers valid for the duration of the call.
+        let record = unsafe { info.as_ref().and_then(|info| info.ExceptionRecord.as_ref()) };
+        if let Some(record) = record {
+            append_crash_log(&format!(
+                "[NATIVE EXCEPTION] code={:#010x} addr={:p}\nBacktrace: <not captured; see Windows WER report>",
+                record.ExceptionCode.0, record.ExceptionAddress
+            ));
         }
         CONTINUE_SEARCH
     }
 
-    // first = 0 → our handler runs after earlier handlers, effectively for
-    // every unhandled exception. The returned handle is intentionally never
-    // freed: it must live for the whole process lifetime.
-    let _ = unsafe { AddVectoredExceptionHandler(0, Some(handler)) };
-    log::info!("crash: native vectored exception handler installed");
+    unsafe { SetUnhandledExceptionFilter(Some(handler)) };
+    log::info!("crash: native exception filter installed");
 }
 
 /// No-op on non-Windows platforms.
@@ -1313,25 +1301,9 @@ fn spawn_main_thread_heartbeat(app: tauri::AppHandle) {
                                 "heartbeat: main thread STALLED {}s (tick={}, recording={}, gadget_hwnd={:#x})",
                                 elapsed, now_tick, recording, hwnd
                             );
-                            if let Some(dir) = logs_dir() {
-                                let log_path = dir.join("crash.log");
-                                if let Ok(mut f) = std::fs::OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(&log_path)
-                                {
-                                    use std::io::Write;
-                                    let ts = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .unwrap_or_default()
-                                        .as_secs();
-                                    let _ = writeln!(
-                                        f,
-                                        "--- {} ---\n[APPHANG DETECTED] main thread stalled {}s (tick={}, recording={}, gadget_hwnd={:#x})\n",
-                                        ts, elapsed, now_tick, recording, hwnd
-                                    );
-                                }
-                            }
+                            append_crash_log(&format!(
+                                "[APPHANG DETECTED] main thread stalled {elapsed}s (tick={now_tick}, recording={recording}, gadget_hwnd={hwnd:#x})"
+                            ));
                         } else if elapsed == 15 || elapsed == 30 || elapsed == 60 {
                             log::error!("heartbeat: main thread STILL stalled after {}s", elapsed);
                         }
@@ -1344,25 +1316,9 @@ fn spawn_main_thread_heartbeat(app: tauri::AppHandle) {
                 log::warn!("heartbeat: main thread RESUMED after {}s stall", elapsed);
                 // Only persist RESOLVED when we previously wrote a serious stall.
                 if was_serious {
-                    if let Some(dir) = logs_dir() {
-                        let log_path = dir.join("crash.log");
-                        if let Ok(mut f) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&log_path)
-                        {
-                            use std::io::Write;
-                            let ts = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs();
-                            let _ = writeln!(
-                                f,
-                                "--- {} ---\n[APPHANG RESOLVED] main thread resumed after {}s\n",
-                                ts, elapsed
-                            );
-                        }
-                    }
+                    append_crash_log(&format!(
+                        "[APPHANG RESOLVED] main thread resumed after {elapsed}s"
+                    ));
                 }
             }
         }
@@ -1390,36 +1346,20 @@ pub fn run() {
     };
     init_logging();
     log::info!("startup: run() entry");
+    if elevation::retire_orphaned_copy() {
+        return;
+    }
 
     // In release GUI mode there is no console, so a panic message vanishes
     // silently. This hook writes the panic info and a backtrace to
     // `crash.log` inside the app's per-user log directory so any future
     // panic leaves a forensic trail that can be inspected post-mortem.
-    std::panic::set_hook({
-        let crash_dir = logs_dir();
-        Box::new(move |info| {
-            let bt = std::backtrace::Backtrace::force_capture();
-            let msg = format!("[PANIC] {}\nBacktrace:\n{}\n", info, bt);
-            // Also goes to app.log via the TeeWriter (best-effort).
-            log::error!("{}", msg);
-
-            if let Some(ref dir) = crash_dir {
-                let log_path = dir.join("crash.log");
-                use std::io::Write;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log_path)
-                {
-                    let timestamp = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    let _ = writeln!(f, "--- {} ---\n{}", timestamp, msg);
-                }
-            }
-        })
-    });
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let message = format!("[PANIC] {info}\nBacktrace:\n{backtrace}");
+        log::error!("{message}");
+        append_crash_log(&message);
+    }));
 
     install_native_crash_handler();
     log::info!("startup: beginning tauri builder setup");
@@ -1470,7 +1410,7 @@ pub fn run() {
                         settings::init(dir.join("settings.json"));
                         if settings::load_run_as_admin()
                             && !elevation::current_process_elevated()
-                            && !std::env::args().any(|arg| arg == elevation::ELEVATED_RELAUNCH_ARG)
+                            && !elevation::just_relaunched()
                         {
                             if let Err(error) = elevation::restart_elevated() {
                                 log::warn!("elevation: staying non-elevated: {error}");
@@ -1505,10 +1445,7 @@ pub fn run() {
                 // Register the global recording shortcuts from the (possibly
                 // persisted) config. A bad persisted combination is logged
                 // rather than crashing startup.
-                let cfg = state.shortcuts.read().clone();
-                if let Err(e) = shortcuts::register_all(app.handle(), &cfg) {
-                    log::error!("failed to register global shortcuts: {}", e);
-                }
+                shortcuts::register_at_startup(app.handle(), &state);
 
                 // Hand the AppHandle to the audio pipeline so finished
                 // transcriptions can be persisted and announced to the UI.
@@ -1529,6 +1466,13 @@ pub fn run() {
                 updates::spawn(app.handle().clone(), state.clone());
                 mic_ready::spawn_supervisor(state.clone());
                 spawn_gadget_z_order_guardian(app.handle().clone(), state.clone());
+                // Finishes a deletion interrupted by a previous exit.
+                history::compact_in_background(std::time::Duration::from_secs(30));
+                let show_handle = app.handle().clone();
+                single_instance::listen_for_show(move || {
+                    let app = show_handle.clone();
+                    let _ = show_handle.run_on_main_thread(move || restore_main_window(&app));
+                });
 
                 // If not launched via autostart, show the main window.
                 let is_autostart = std::env::args().any(|arg| arg == "--autostart");
@@ -1591,6 +1535,9 @@ pub fn run() {
             commands::set_gadget_visual_state,
             commands::acknowledge_gadget_rendered,
             commands::get_shortcuts,
+            commands::get_shortcut_errors,
+            commands::get_reclaimable_space,
+            commands::reclaim_space,
             commands::set_shortcuts,
             commands::list_audio_devices,
             commands::get_input_device,

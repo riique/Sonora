@@ -189,6 +189,12 @@ pub async fn transcribe_file(
         .map_err(CommandError::Internal)
 }
 
+fn locate_audio(entry: &crate::models::HistoryEntry) -> Result<std::path::PathBuf, CommandError> {
+    crate::audio_store::locate(entry).ok_or_else(|| {
+        CommandError::Internal("O áudio deste ditado não foi encontrado no computador.".into())
+    })
+}
+
 /// `evaluate_pronunciation`
 ///
 /// Retrieves the saved audio for the history entry `id`, sends it together with
@@ -208,9 +214,7 @@ pub async fn evaluate_pronunciation(
     let entry = crate::history::get(&id)
         .ok_or_else(|| CommandError::Internal("histórico não encontrado".to_string()))?;
 
-    let audio_path = entry.audio_path.ok_or_else(|| {
-        CommandError::Internal("este item não possui áudio salvo para avaliar".to_string())
-    })?;
+    let audio_path = locate_audio(&entry)?.to_string_lossy().into_owned();
 
     let openrouter_key = state.next_openrouter_key().ok_or_else(|| {
         CommandError::Internal(
@@ -269,12 +273,11 @@ pub fn cancel_recording(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<(), CommandError> {
-    if state.operations.status().is_some_and(|job| {
-        matches!(
-            job.kind.as_str(),
-            "import" | "export" | "archive" | "history-edit" | "voice-profile"
-        )
-    }) {
+    if state
+        .operations
+        .status()
+        .is_some_and(|job| !job.cancellable())
+    {
         return Err(CommandError::Internal(
             "Aguarde a gravação dos dados para preservar sua integridade".into(),
         ));
@@ -297,9 +300,7 @@ pub async fn reveal_history_audio(id: String) -> Result<(), CommandError> {
     tokio::task::spawn_blocking(move || {
         let entry = crate::history::get(&id)
             .ok_or_else(|| CommandError::Internal("histórico não encontrado".to_string()))?;
-        let path = entry.audio_path.ok_or_else(|| {
-            CommandError::Internal("este item não possui áudio salvo".to_string())
-        })?;
+        let path = locate_audio(&entry)?;
         let canonical = std::fs::canonicalize(&path).map_err(|e| {
             CommandError::Internal(format!("não foi possível localizar o áudio salvo: {e}"))
         })?;
@@ -337,10 +338,8 @@ pub async fn read_history_audio(id: String) -> Result<tauri::ipc::Response, Comm
     let bytes = tokio::task::spawn_blocking(move || {
         let entry = crate::history::get(&id)
             .ok_or_else(|| CommandError::Internal("histórico não encontrado".to_string()))?;
-        let path = entry.audio_path.ok_or_else(|| {
-            CommandError::Internal("este item não possui áudio salvo".to_string())
-        })?;
-        crate::audio_store::read(&path).map_err(CommandError::Internal)
+        let path = locate_audio(&entry)?;
+        crate::audio_store::read(&path.to_string_lossy()).map_err(CommandError::Internal)
     })
     .await
     .map_err(|e| CommandError::Internal(e.to_string()))??;
@@ -374,17 +373,35 @@ pub async fn delete_history_entry(
         .operations
         .begin("history-edit")
         .map_err(CommandError::Internal)?;
-    let ok = tokio::task::spawn_blocking(move || crate::history::delete_entry(&id))
+    tokio::task::spawn_blocking(move || crate::history::delete_entry(&id))
         .await
-        .map_err(|e| CommandError::Internal(e.to_string()))?;
-    if ok {
-        Ok(())
-    } else {
-        Err(CommandError::Internal(
-            "não foi possível alterar o histórico; confira o armazenamento e tente novamente"
-                .into(),
-        ))
-    }
+        .map_err(|e| CommandError::Internal(e.to_string()))?
+        .map_err(CommandError::Internal)
+}
+
+/// What the cleanup would remove, so the user can decide before anything is
+/// deleted.
+#[tauri::command]
+pub async fn get_reclaimable_space() -> Result<crate::maintenance::ReclaimableSpace, CommandError> {
+    tokio::task::spawn_blocking(crate::maintenance::reclaimable_space)
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))?
+        .map_err(CommandError::Internal)
+}
+
+/// Runs the cleanup confirmed by the user.
+#[tauri::command]
+pub async fn reclaim_space(
+    state: State<'_, SharedState>,
+) -> Result<crate::maintenance::ReclaimableSpace, CommandError> {
+    let _lease = state
+        .operations
+        .begin("cleanup")
+        .map_err(CommandError::Internal)?;
+    tokio::task::spawn_blocking(crate::maintenance::reclaim_space)
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))?
+        .map_err(CommandError::Internal)
 }
 
 /// Updates the final text of a history entry (manual edit). Keeps evaluation.
@@ -558,6 +575,12 @@ pub fn get_shortcuts(state: State<'_, SharedState>) -> crate::models::ShortcutCo
     state.shortcuts.read().clone()
 }
 
+/// Shortcuts that could not be registered because another program owns them.
+#[tauri::command]
+pub fn get_shortcut_errors(state: State<'_, SharedState>) -> Vec<String> {
+    state.shortcut_errors.lock().clone()
+}
+
 /// `set_shortcuts`
 ///
 /// Rebinds the global start/cancel recording shortcuts to the supplied key
@@ -620,7 +643,16 @@ pub async fn set_vocabulary(
 }
 
 #[tauri::command]
-pub fn get_widget_preferences(state: State<'_, SharedState>) -> WidgetPreferences {
+pub async fn get_widget_preferences(
+    state: State<'_, SharedState>,
+) -> Result<WidgetPreferences, CommandError> {
+    let shared = state.inner().clone();
+    tokio::task::spawn_blocking(move || widget_preferences(&shared))
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))
+}
+
+fn widget_preferences(state: &SharedState) -> WidgetPreferences {
     WidgetPreferences {
         visibility_mode: *state.widget_visibility_mode.read(),
         dock: *state.widget_dock.read(),
@@ -660,7 +692,7 @@ pub async fn set_widget_visibility_mode(
         crate::present_gadget(&app, state.inner(), target).map_err(CommandError::Internal)?;
     }
 
-    let snapshot = get_widget_preferences(state);
+    let snapshot = widget_preferences(state.inner());
     use tauri::Emitter;
     if let Err(error) = app.emit(
         crate::models::event_names::WIDGET_PREFERENCES_CHANGED,
@@ -740,6 +772,11 @@ pub async fn set_run_as_admin(value: bool) -> Result<(), CommandError> {
         }
         if let Err(error) = crate::elevation::sync_autostart_if_enabled() {
             log::warn!("set_run_as_admin: failed to sync autostart: {error}");
+            if !value {
+                // The elevated task is still there: do not claim it is off.
+                let _ = crate::settings::save_run_as_admin(true);
+                return Err(CommandError::Internal(error));
+            }
         }
         Ok(())
     })
@@ -918,8 +955,10 @@ pub async fn get_history_page(
         .map_err(CommandError::Internal)
 }
 #[tauri::command]
-pub fn get_history_detail(id: String) -> Result<crate::models::HistoryEntry, CommandError> {
-    let mut entry = crate::history::get(&id)
+pub async fn get_history_detail(id: String) -> Result<crate::models::HistoryEntry, CommandError> {
+    let mut entry = tokio::task::spawn_blocking(move || crate::history::get(&id))
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))?
         .ok_or_else(|| CommandError::Internal("Entrada não encontrada".into()))?;
     {
         entry.debug_info = None;
@@ -936,19 +975,26 @@ pub fn get_history_detail(id: String) -> Result<crate::models::HistoryEntry, Com
 /// Drops an incomplete trailing history transaction (crash mid-write),
 /// keeping a byte-exact backup. Offered from the Histórico load error.
 #[tauri::command]
-pub fn repair_history_journal() -> Result<(), CommandError> {
-    crate::history::repair_journal().map_err(CommandError::Internal)
+pub async fn repair_history_journal() -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(crate::history::repair_journal)
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))?
+        .map_err(CommandError::Internal)
 }
 
 #[tauri::command]
-pub fn list_recovery_audio() -> Vec<crate::maintenance::RecoveryAudio> {
-    crate::maintenance::list_recovery_audio()
+pub async fn list_recovery_audio() -> Result<Vec<crate::maintenance::RecoveryAudio>, CommandError> {
+    tokio::task::spawn_blocking(crate::maintenance::list_recovery_audio)
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))
 }
 
 /// Marks every interrupted recording as resolved; audio files are kept.
 #[tauri::command]
-pub fn dismiss_all_recovery_audio() -> usize {
-    crate::maintenance::dismiss_all_recovery_audio()
+pub async fn dismiss_all_recovery_audio() -> Result<usize, CommandError> {
+    tokio::task::spawn_blocking(crate::maintenance::dismiss_all_recovery_audio)
+        .await
+        .map_err(|e| CommandError::Internal(e.to_string()))
 }
 
 #[tauri::command]
@@ -997,12 +1043,7 @@ pub async fn install_update(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<(), CommandError> {
-    if state.recording_status().phase != crate::models::RecordingPhase::Idle {
-        return Err(CommandError::Internal(
-            "Termine a gravação antes de atualizar.".into(),
-        ));
-    }
-    crate::updates::install(&app)
+    crate::updates::install(&app, state.inner())
         .await
         .map_err(CommandError::Internal)
 }

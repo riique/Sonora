@@ -109,8 +109,10 @@ mod tests {
                 }
                 if &bytes[cursor..cursor + 4] == b"data" {
                     speech = chunk
-                        .chunks_exact(2)
-                        .map(|s| i16::from_le_bytes([s[0], s[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|s| i16::from_le_bytes(*s))
                         .collect();
                 }
                 cursor += 8 + size + size % 2;
