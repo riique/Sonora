@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { Button } from "../components/ui/Button";
-import { PreferenceRow, RowGroup, Section } from "../components/ui/Surface";
+import { Row } from "../components/ui/Surface";
 import { Toggle } from "../components/ui/Toggle";
 import { checkForUpdate, installUpdate, onUpdateReady, type UpdateInfo } from "../lib/tauri";
 import { useFeatures } from "../lib/useFeatures";
 
-/** Automatic updates from GitHub Releases. */
-export function UpdatesSection() {
+/** Automatic updates from GitHub Releases: two rows of Ajustes › Geral. */
+export function UpdateRows() {
   const { features, update, error: featuresError } = useFeatures();
   const [info, setInfo] = useState<UpdateInfo | null>(null);
   const [state, setState] = useState<"idle" | "checking" | "installing">("idle");
@@ -31,7 +31,7 @@ export function UpdatesSection() {
     try {
       const next = await checkForUpdate();
       setInfo(next);
-      setMessage(next.available ? "" : `Você está na versão mais recente (${next.current_version}).`);
+      setMessage(next.available ? "" : "Você está na versão mais recente.");
     } catch (checkError) {
       setMessage(`Não foi possível verificar agora: ${String(checkError)}`);
     } finally {
@@ -50,42 +50,22 @@ export function UpdatesSection() {
     }
   };
 
+  const installed = info?.current_version || version;
   return (
-    <Section title="Atualizações" description="Novas versões publicadas no GitHub são baixadas em segundo plano.">
-      <RowGroup>
-        <PreferenceRow
-          title="Atualizar automaticamente"
-          description="Instala ao abrir o Sonora, antes de você começar a ditar. Durante o uso, avisa e espera você reiniciar."
-        >
-          <Toggle
-            label="Atualizar automaticamente"
-            checked={features?.auto_update ?? true}
-            disabled={!features}
-            onChange={(value) => void update({ auto_update: value })}
-          />
-        </PreferenceRow>
-        <PreferenceRow
-          title={info?.available ? `Versão ${info.available} disponível` : "Versão instalada"}
-          description={
-            message || featuresError ||
-            (info?.available
-              ? "Reinicie para instalar. Leva poucos segundos."
-              : (info?.current_version || version)
-                ? `Sonora ${info?.current_version || version}.`
-                : "Verifique se há uma versão nova.")
-          }
-        >
-          {info?.available ? (
-            <Button size="sm" variant="primary" disabled={state !== "idle"} onClick={() => void install()}>
-              {state === "installing" ? "Reiniciando…" : "Reiniciar e atualizar"}
-            </Button>
-          ) : (
-            <Button size="sm" disabled={state !== "idle"} onClick={() => void check()}>
-              {state === "checking" ? "Verificando…" : "Verificar agora"}
-            </Button>
-          )}
-        </PreferenceRow>
-      </RowGroup>
-    </Section>
+    <>
+      <Row title="Atualizar automaticamente" description={featuresError || "Instala ao abrir o Sonora, nunca durante um ditado."}>
+        <Toggle label="Atualizar automaticamente" checked={features?.auto_update ?? true} disabled={!features} onChange={(value) => void update({ auto_update: value })} />
+      </Row>
+      <Row
+        title={info?.available ? `Versão ${info.available} disponível` : installed ? `Versão ${installed}` : "Versão"}
+        description={message || (info?.available ? "Reinicie para instalar. Leva poucos segundos." : undefined)}
+      >
+        {info?.available ? (
+          <Button variant="primary" disabled={state !== "idle"} onClick={() => void install()}>{state === "installing" ? "Reiniciando…" : "Reiniciar e atualizar"}</Button>
+        ) : (
+          <Button disabled={state !== "idle"} onClick={() => void check()}>{state === "checking" ? "Verificando…" : "Verificar atualização"}</Button>
+        )}
+      </Row>
+    </>
   );
 }

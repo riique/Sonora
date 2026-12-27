@@ -1,25 +1,25 @@
 import { useEffect, useState } from "react";
 import { Button } from "../components/ui/Button";
 import { KbdCombo, shortcutKeys } from "../components/ui/Kbd";
-import { ErrorState, PreferenceRow, RowGroup, Segmented } from "../components/ui/Surface";
+import { ErrorState, Group, Row, Segmented } from "../components/ui/Surface";
 import { getShortcuts, setShortcuts, type ShortcutConfig } from "../lib/tauri";
+import { announceShortcuts, DEFAULT_SHORTCUTS } from "../lib/useShortcuts";
 
 type BindId = "toggle" | "cancel" | "command";
 type RecordStyle = "toggle" | "hold";
 
-const BIND_META: { id: BindId; title: string; description: (hold: boolean) => string }[] = [
+const BIND_META: { id: BindId; title: string; description: string }[] = [
   {
     id: "toggle",
     title: "Ditar",
-    description: (hold) => hold ? "Segure enquanto fala; ao soltar, o texto é colado." : "Aperte para começar e de novo para colar o texto.",
+    description: "Cola o texto onde está o cursor.",
   },
   {
     id: "command",
     title: "Comando de voz",
-    description: (hold) =>
-      `Selecione um texto, ${hold ? "segure" : "aperte"} e diga o que fazer: “deixa mais formal”, “traduz para inglês”. Sem seleção, escreve o que você pedir.`,
+    description: "Diga o que fazer com o texto selecionado. Sem seleção, escreve o que você pedir.",
   },
-  { id: "cancel", title: "Cancelar", description: () => "Descarta a gravação em andamento sem colar nada." },
+  { id: "cancel", title: "Cancelar", description: "Descarta a gravação sem colar nada." },
 ];
 
 function eventToShortcut(event: React.KeyboardEvent): string | null {
@@ -39,9 +39,9 @@ function eventToShortcut(event: React.KeyboardEvent): string | null {
   return [...modifiers, main].join("+");
 }
 
-/** Global shortcut capture rows, shown in Ajustes › Geral. */
+/** Global shortcut capture rows, shown in Ajustes › Gravação. */
 export function ShortcutSettings() {
-  const [config, setConfig] = useState<ShortcutConfig>({ toggle: "Control+B", cancel: "Control+Q", command: "Control+Shift+B", hold_to_talk: false });
+  const [config, setConfig] = useState<ShortcutConfig>(DEFAULT_SHORTCUTS);
   const [capturing, setCapturing] = useState<BindId | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -70,6 +70,7 @@ export function ShortcutSettings() {
     try {
       setConfig(await setShortcuts(next));
       setCapturing(null);
+      announceShortcuts();
     } catch (saveError) {
       setError(typeof saveError === "string" ? saveError : String(saveError));
     } finally {
@@ -78,23 +79,24 @@ export function ShortcutSettings() {
   };
 
   return (
-    <div>
+    <Group title="Atalhos" rows={4}>
       {error && <ErrorState>{error}</ErrorState>}
-      <RowGroup>
-        <PreferenceRow title="Modo de gravação" description="Vale para ditar e para o comando de voz.">
-          <Segmented<RecordStyle>
-            label="Modo de gravação"
-            value={config.hold_to_talk ? "hold" : "toggle"}
-            onChange={(style) => void save({ ...config, hold_to_talk: style === "hold" })}
-            options={[{ value: "toggle", label: "Apertar" }, { value: "hold", label: "Segurar" }]}
-          />
-        </PreferenceRow>
-        {BIND_META.map((binding) => {
-          const isCapturing = capturing === binding.id;
-          const combo = config[binding.id];
-          return (
-            <PreferenceRow key={binding.id} title={binding.title} description={binding.description(config.hold_to_talk)}>
-              {isCapturing ? (
+      <Row title="Modo de gravação" description={config.hold_to_talk ? "Segure enquanto fala e solte para colar." : "Aperte para começar e de novo para terminar."}>
+        <Segmented<RecordStyle>
+          label="Modo de gravação"
+          value={config.hold_to_talk ? "hold" : "toggle"}
+          onChange={(style) => void save({ ...config, hold_to_talk: style === "hold" })}
+          options={[{ value: "toggle", label: "Apertar" }, { value: "hold", label: "Segurar" }]}
+        />
+      </Row>
+      {BIND_META.map((binding) => {
+        const isCapturing = capturing === binding.id;
+        const combo = config[binding.id];
+        const capture = () => { setError(""); setCapturing(binding.id); };
+        return (
+          <Row key={binding.id} title={binding.title} description={binding.description}>
+            {isCapturing ? (
+              <>
                 <input
                   autoFocus
                   readOnly
@@ -102,34 +104,20 @@ export function ShortcutSettings() {
                   onKeyDown={(event) => void handleKeyDown(binding.id, event)}
                   onBlur={() => setCapturing(null)}
                   value="Pressione as teclas…"
-                  className="h-8 w-44 rounded-[8px] border border-ink bg-raised px-3 text-center text-[12px] text-ink outline-hidden"
+                  className="field w-44 text-center"
                 />
-              ) : combo ? (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => { setError(""); setCapturing(binding.id); }}
-                  className="group flex items-center gap-3 rounded-[8px] px-1 py-1 transition-colors"
-                  aria-label={`Alterar atalho: ${binding.title}`}
-                >
-                  <KbdCombo keys={shortcutKeys(combo)} />
-                  <span className="text-[12.5px] text-muted group-hover:text-ink">Alterar</span>
-                </button>
-              ) : (
-                <Button size="sm" disabled={saving} onClick={() => { setError(""); setCapturing(binding.id); }}>
-                  Definir atalho
-                </Button>
-              )}
-              {isCapturing && <Button size="sm" variant="ghost" onMouseDown={(event) => event.preventDefault()} onClick={() => setCapturing(null)}>Cancelar</Button>}
-              {!isCapturing && binding.id === "command" && combo && (
-                <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save({ ...config, command: "" })}>
-                  Desativar
-                </Button>
-              )}
-            </PreferenceRow>
-          );
-        })}
-      </RowGroup>
-    </div>
+                <Button onMouseDown={(event) => event.preventDefault()} onClick={() => setCapturing(null)}>Cancelar</Button>
+              </>
+            ) : combo ? (
+              <>
+                {binding.id === "command" && <Button variant="quiet" disabled={saving} onClick={() => void save({ ...config, command: "" })}>Desativar</Button>}
+                <KbdCombo keys={shortcutKeys(combo)} />
+                <Button disabled={saving} onClick={capture} aria-label={`Alterar atalho: ${binding.title}`}>Alterar</Button>
+              </>
+            ) : <Button disabled={saving} onClick={capture}>Definir atalho</Button>}
+          </Row>
+        );
+      })}
+    </Group>
   );
 }

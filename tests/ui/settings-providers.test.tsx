@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: bridge.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { ConfiguracoesView } from "../../src/views/ConfiguracoesView";
-import { routeSummary } from "../../src/views/InicioView";
+import { routeSummary } from "../../src/lib/route";
 
 let host: HTMLDivElement;
 let root: Root;

@@ -69,74 +69,47 @@ struct GadgetGeometry {
     height: f64,
 }
 
-fn gadget_hit_rect(state: GadgetVisualState) -> Option<crate::models::GadgetHitRect> {
+/// Every dictation-bar state is 36px tall inside a 52px window, so only the
+/// width changes. Keep in sync with `.sonora-bar--*` in src/index.css and
+/// `GADGET_STATES` in src/gadget/machine.ts.
+const GADGET_PILL_HEIGHT: f64 = 36.0;
+const GADGET_INSET: f64 = 8.0;
+
+fn gadget_pill_width(state: GadgetVisualState) -> Option<f64> {
     use GadgetVisualState::*;
 
-    let (window, pill) = match state {
+    Some(match state {
         Hidden => return None,
-        Idle => ((72.0, 52.0), (52.0, 32.0)),
-        Hover => ((142.0, 58.0), (126.0, 38.0)),
-        Appearing => ((72.0, 52.0), (54.0, 36.0)),
-        Initializing | Stopping => ((74.0, 52.0), (54.0, 36.0)),
-        Recording => ((186.0, 48.0), (170.0, 36.0)),
-        Processing => ((120.0, 52.0), (100.0, 36.0)),
-        ProcessingLong => ((202.0, 52.0), (184.0, 36.0)),
-        Success => ((54.0, 52.0), (36.0, 36.0)),
-        NoSpeech => ((254.0, 58.0), (236.0, 40.0)),
-        Error => ((326.0, 58.0), (308.0, 46.0)),
-    };
+        Idle | Appearing | Initializing | Stopping => 52.0,
+        Hover => 144.0,
+        Recording => 188.0,
+        Processing => 164.0,
+        ProcessingLong => 320.0,
+        Success => 36.0,
+        NoSpeech => 176.0,
+        Error => 340.0,
+    })
+}
 
-    Some(crate::models::GadgetHitRect {
-        x: (window.0 - pill.0) / 2.0,
-        y: (window.1 - pill.1) / 2.0,
-        width: pill.0,
-        height: pill.1,
+fn gadget_hit_rect(state: GadgetVisualState) -> Option<crate::models::GadgetHitRect> {
+    gadget_pill_width(state).map(|width| crate::models::GadgetHitRect {
+        x: GADGET_INSET,
+        y: GADGET_INSET,
+        width,
+        height: GADGET_PILL_HEIGHT,
     })
 }
 
 /// The native footprint is state-derived and stays close to the painted pill.
-/// The small extra inset is only for the real shadow, not a permanent hitbox.
 fn gadget_geometry(state: GadgetVisualState) -> GadgetGeometry {
-    match state {
-        GadgetVisualState::Hidden => GadgetGeometry {
+    match gadget_pill_width(state) {
+        None => GadgetGeometry {
             width: 1.0,
             height: 1.0,
         },
-        GadgetVisualState::Idle | GadgetVisualState::Appearing => GadgetGeometry {
-            width: 72.0,
-            height: 52.0,
-        },
-        GadgetVisualState::Hover => GadgetGeometry {
-            width: 142.0,
-            height: 58.0,
-        },
-        GadgetVisualState::Initializing | GadgetVisualState::Stopping => GadgetGeometry {
-            width: 74.0,
-            height: 52.0,
-        },
-        GadgetVisualState::Recording => GadgetGeometry {
-            width: 186.0,
-            height: 48.0,
-        },
-        GadgetVisualState::Processing => GadgetGeometry {
-            width: 120.0,
-            height: 52.0,
-        },
-        GadgetVisualState::ProcessingLong => GadgetGeometry {
-            width: 202.0,
-            height: 52.0,
-        },
-        GadgetVisualState::Success => GadgetGeometry {
-            width: 54.0,
-            height: 52.0,
-        },
-        GadgetVisualState::Error => GadgetGeometry {
-            width: 326.0,
-            height: 58.0,
-        },
-        GadgetVisualState::NoSpeech => GadgetGeometry {
-            width: 254.0,
-            height: 58.0,
+        Some(width) => GadgetGeometry {
+            width: width + 2.0 * GADGET_INSET,
+            height: GADGET_PILL_HEIGHT + 2.0 * GADGET_INSET,
         },
     }
 }
@@ -1481,10 +1454,9 @@ pub fn run() {
                         if let Ok(Some(monitor)) = w.current_monitor() {
                             let work = monitor.work_area();
                             let scale = monitor.scale_factor();
-                            let width =
-                                (work.size.width as f64 / scale - 32.0).clamp(480.0, 1400.0);
+                            let width = (work.size.width as f64 / scale - 32.0).clamp(480.0, 840.0);
                             let height =
-                                (work.size.height as f64 / scale - 32.0).clamp(320.0, 900.0);
+                                (work.size.height as f64 / scale - 32.0).clamp(320.0, 580.0);
                             let _ = w.set_min_size(Some(tauri::LogicalSize::new(
                                 width.min(720.0),
                                 height.min(480.0),
@@ -1672,7 +1644,7 @@ mod gadget_placement_tests {
         };
         let placement =
             bottom_center_placement(&anchor, gadget_geometry(GadgetVisualState::Recording));
-        assert_eq!(placement, (-1420, 1093, 279, 72));
+        assert_eq!(placement, (-1433, 1087, 306, 78));
     }
 
     #[test]
@@ -1686,7 +1658,7 @@ mod gadget_placement_tests {
             scale: 1.0,
         };
         let placement = bottom_center_placement(&anchor, gadget_geometry(GadgetVisualState::Idle));
-        assert_eq!(placement, (924, 970, 72, 52));
+        assert_eq!(placement, (926, 970, 68, 52));
     }
 
     #[test]

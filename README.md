@@ -41,14 +41,21 @@ A janela principal é o estúdio onde você revisa gravações e ajusta o equipa
 | <kbd>Ctrl</kbd> + <kbd>Q</kbd> | Cancela sem gerar texto novo (só fica ativo durante um ditado) |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> | Comando de voz sobre o texto selecionado |
 
-Os atalhos podem ser reconfigurados em **Ajustes › Geral**, onde também dá para escolher entre apertar ou segurar para falar.
+Os atalhos podem ser reconfigurados em **Ajustes › Gravação**, onde também dá para escolher entre apertar ou segurar para falar.
 
 <br>
+
+## Interface nova
+
+- **Janela menor:** abre em 840×580, com três abas no topo: Ditados, Insights e Ajustes.
+- **Ditados:** Início e Histórico viraram uma tela só. Lista de um lado, texto e áudio do outro.
+- **Insights e Ajustes em páginas curtas:** quatro em cada, escolhidas em um menu lateral.
+- **Barra de ditado:** a mesma altura em todos os estados, com o tempo de gravação.
 
 ## Correções mais recentes
 
 - **Excluir apaga de verdade:** excluir um ditado ou limpar o histórico remove o texto e todas as cópias do áudio do disco.
-- **Menos espaço em disco:** a cópia de segurança de cada gravação é apagada assim que o áudio definitivo está salvo. **Histórico › ⋯ › Liberar espaço** limpa o que versões anteriores deixaram, mostrando antes o que será apagado.
+- **Menos espaço em disco:** a cópia de segurança de cada gravação é apagada assim que o áudio definitivo está salvo. **Ditados › Mais › Liberar espaço** limpa o que versões anteriores deixaram, mostrando antes o que será apagado.
 - **Gravações não se perdem:** aos 15 minutos o ditado é encerrado e transcrito. Se o microfone cair, o áudio aparece em **Gravações interrompidas**.
 - **Colar em apps de administrador:** a inicialização elevada usa uma cópia do Sonora em `Arquivos de Programas`, que outros programas não conseguem trocar, e o app volta a se elevar depois de uma atualização.
 - **Microfone ausente:** o Sonora usa o padrão do Windows; se não houver nenhum, avisa.
@@ -144,15 +151,15 @@ Se o modelo falhar ou estiver sem chave, o áudio vai para o `whisper-large-v3-t
 **Entrega**
 
 - Cola automática no campo focado (clipboard + paste simulado)
-- Se a entrega falhar, o resultado continua no Histórico
-- No gadget, uma falha oferece **Regenerar** com o áudio já salvo, sem abrir o Histórico
+- Se a entrega falhar, o resultado continua em Ditados
+- Na barra de ditado, uma falha oferece **Tentar de novo** com o áudio já salvo, sem abrir a janela
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-**Histórico**
+**Ditados**
 
 - Local, sem limite artificial, paginado e incremental
 - Modo, modelos, estágios, textos intermediários, fallback e latências de cada ditado
@@ -224,7 +231,7 @@ Detalhes em [`BUILD.md`](BUILD.md).
 1. Abra **Ajustes › Transcrição** e salve a chave do provedor que vai usar.
 2. Escolha o provedor e o modelo.
 3. Clique no campo de texto onde o texto deve chegar e aperte <kbd>Ctrl</kbd> + <kbd>B</kbd>.
-4. Fale. Aperte <kbd>Ctrl</kbd> + <kbd>B</kbd> de novo para parar: o texto é colado no campo e entra no **Histórico**.
+4. Fale. Aperte <kbd>Ctrl</kbd> + <kbd>B</kbd> de novo para parar: o texto é colado no campo e entra em **Ditados**.
 5. Mudou de ideia? <kbd>Ctrl</kbd> + <kbd>Q</kbd> cancela sem gerar texto.
 
 > [!NOTE]
@@ -237,7 +244,7 @@ Detalhes em [`BUILD.md`](BUILD.md).
 Tudo fica no seu computador, em `%APPDATA%\com.haumeavoice.app\`: histórico, configurações, chaves e áudios.
 
 - As chaves de API são protegidas pelo **DPAPI** da sua conta Windows; a interface recebe apenas referências opacas.
-- Escritas são atômicas; uma gravação interrompida continua disponível para retranscrever no Histórico.
+- Escritas são atômicas; uma gravação interrompida continua disponível para transcrever em **Ditados › Mais › Gravações interrompidas**.
 - Não há analytics externo.
 
 O identificador interno de dados mantém o nome legado para preservar sua instalação. Para migrar para a pasta Sonora com backup e verificação, siga [o procedimento Windows](docs/SONORA_2.0.md#instalação-windows).
@@ -261,20 +268,20 @@ src-tauri/src/
 └── history.rs · settings.rs
 
 src/views/
-├── InicioView.tsx           status, atalhos e últimos ditados
-├── HistoricoView.tsx        lista, detalhes, ações e gravações interrompidas
-├── InsightsView.tsx         uso e retrato da voz
-├── ConfiguracoesView.tsx    Geral, Transcrição e Vocabulário
-└── TranscricaoView.tsx      upload de arquivo
+├── DitadosView.tsx          lista, leitura, áudio e ações
+├── FirstUse.tsx             chave e atalho antes do primeiro ditado
+├── InsightsView.tsx         Uso, Atividade, Sua voz e Palavras
+├── ConfiguracoesView.tsx    Geral, Gravação, Transcrição e Vocabulário
+├── TranscricaoView.tsx      upload de arquivo
+└── GadgetView.tsx           barra de ditado
 ```
 
 | Tela | Para quê |
 |:--|:--|
-| **Início** | Status, atalhos e últimos ditados |
-| **Histórico** | Ditados, upload de arquivo, retranscrição e pronúncia |
+| **Ditados** | Lista, texto, áudio, upload de arquivo, nova transcrição e pronúncia |
 | **Insights** | Estatísticas de uso e retrato da voz |
-| **Ajustes** | Geral, Transcrição e Vocabulário |
-| **Gadget** | Pílula compacta, sempre no topo |
+| **Ajustes** | Geral, Gravação, Transcrição e Vocabulário |
+| **Barra de ditado** | Pílula compacta, sempre no topo |
 
 <br>
 

@@ -30,12 +30,13 @@ export function clockTime(date: Date): string {
   return new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
-/** Short stamp for compact lists: time today, otherwise day and month. */
-export function shortStamp(value: string, now = new Date()): string {
+/** "Hoje, 14:32", "Ontem, 09:10" or "06/10/2026, 14:32". */
+export function entryStamp(value: string, now = new Date()): string {
   const date = parseEntryDate(value);
   if (!date) return value;
-  if (startOfDay(date) === startOfDay(now)) return clockTime(date);
-  return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" }).format(date);
+  const label = dayLabel(date, now);
+  const day = label === "Hoje" || label === "Ontem" ? label : new Intl.DateTimeFormat("pt-BR").format(date);
+  return `${day}, ${clockTime(date)}`;
 }
 
 export function formatDuration(milliseconds: number | null | undefined): string {

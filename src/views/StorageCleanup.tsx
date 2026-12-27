@@ -53,37 +53,37 @@ export function StorageCleanup({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <section className="mb-8 animate-fade-in border-y border-line py-4" aria-labelledby="cleanup-title">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 id="cleanup-title" className="text-[13px] font-medium text-ink">Liberar espaço</h2>
-          <p className="mt-0.5 max-w-[64ch] text-[12.5px] text-muted" role="status">
-            {state === "loading" && "Verificando os arquivos…"}
-            {state === "deleting" && "Apagando…"}
-            {state === "done" && `Pronto: ${formatBytes(total)} liberados.`}
-            {state === "ready" && !error && (lines.length ? "Isto será apagado de vez. Os ditados do histórico continuam com o áudio deles." : "Não há nada para apagar.")}
-          </p>
-        </div>
-        <div className="flex gap-1.5">
+    <>
+      <header className="reading-head">
+        <h1 className="font-semibold">Liberar espaço</h1>
+        <div className="flex flex-none gap-2">
+          <Button disabled={state === "deleting"} onClick={onClose}>Fechar</Button>
           {state !== "done" && lines.length > 0 && (
-            <Button size="sm" variant="primary" disabled={state !== "ready"} onClick={() => void confirm()}>
+            <Button variant="primary" disabled={state !== "ready"} onClick={() => void confirm()}>
               Apagar {total > 0 ? formatBytes(total) : "agora"}
             </Button>
           )}
-          <Button size="sm" variant="ghost" disabled={state === "deleting"} onClick={onClose}>Fechar</Button>
         </div>
-      </div>
-      {state !== "done" && lines.length > 0 && (
-        <ul className="mt-3 list-disc space-y-1 pl-5 text-[12.5px] text-strong">
-          {lines.map((line) => <li key={line}>{line}</li>)}
-        </ul>
-      )}
-      {space && space.kept_recordings > 0 && (
-        <p className="mt-3 text-[12.5px] text-muted">
-          {count(space.kept_recordings, "gravação fica guardada: é o único áudio do ditado dela.", "gravações ficam guardadas: são o único áudio dos ditados delas.")}
+      </header>
+      <div className="reading-body">
+        <p role="status">
+          {state === "loading" && "Verificando os arquivos…"}
+          {state === "deleting" && "Apagando…"}
+          {state === "done" && `Pronto: ${formatBytes(total)} liberados.`}
+          {state === "ready" && !error && (lines.length ? "Isto será apagado de vez. Os ditados da lista continuam com o áudio deles." : "Não há nada para apagar.")}
         </p>
-      )}
-      {error && <p className="mt-3 text-[12.5px] text-live" role="alert">{error}</p>}
-    </section>
+        {state !== "done" && lines.length > 0 && (
+          <ul className="mt-4 border-t border-line">
+            {lines.map((line) => <li key={line} className="border-b border-line py-2.5">{line}</li>)}
+          </ul>
+        )}
+        {space && space.kept_recordings > 0 && (
+          <p className="mt-4 text-muted">
+            {count(space.kept_recordings, "gravação fica guardada: é o único áudio do ditado dela.", "gravações ficam guardadas: são o único áudio dos ditados delas.")}
+          </p>
+        )}
+        {error && <p className="mt-4 text-red" role="alert">{error}</p>}
+      </div>
+    </>
   );
 }

@@ -8,7 +8,7 @@ Cancelar um ditado interrompe o trabalho local. Chamadas já recebidas pelo prov
 
 Excluir um ditado apaga de vez o texto e as cópias do áudio. O histórico (`history.events.jsonl`) é regravado sem ele logo depois; se o app fechar antes, a limpeza termina na próxima abertura. Um áudio que não puder ser apagado mantém o ditado no histórico, para tentar de novo.
 
-Cada gravação fica em `audio/recovery` até o ditado entrar no histórico com o áudio salvo; então a cópia é removida. Quando ela é o único áudio de um ditado, continua guardada e é usada para ouvir e retranscrever. **Histórico › ⋯ › Liberar espaço** remove cópias repetidas, gravações descartadas e sobras de versões antigas, sempre depois de mostrar a lista.
+Cada gravação fica em `audio/recovery` até o ditado entrar no histórico com o áudio salvo; então a cópia é removida. Quando ela é o único áudio de um ditado, continua guardada e é usada para ouvir e retranscrever. **Ditados › Mais › Liberar espaço** remove cópias repetidas, gravações descartadas e sobras de versões antigas, sempre depois de mostrar a lista.
 
 Depois da primeira regravação, o histórico não abre em versões anteriores a esta. Guarde uma cópia do AppData antes de voltar de versão.
 

@@ -11,7 +11,7 @@ export function onAirState(status: Pick<RecordingStatus, "phase" | "recording" |
   return "off";
 }
 
-/** Follows the backend recording lifecycle; drives the tally lamp. */
+/** Follows the backend recording lifecycle; drives the status in the top bar. */
 export function useOnAir(): OnAirState {
   const [status, setStatus] = useState<RecordingStatus | null>(null);
   const latestRevision = useRef(-1);
@@ -43,7 +43,7 @@ export function useOnAir(): OnAirState {
   return onAirState(status);
 }
 
-/** Broadcast-clock reading of the live take, polled from the backend while on air. */
+/** Length of the current recording, polled from the backend. */
 export function useElapsed(state: OnAirState): number {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
@@ -65,16 +65,5 @@ export function useElapsed(state: OnAirState): number {
 
 export function formatClock(ms: number): string {
   const seconds = Math.floor(ms / 1000);
-  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-export const ON_AIR_LABEL: Record<OnAirState, string> = {
-  off: "Pronto",
-  live: "Gravando",
-  standby: "Processando",
-};
-
-export function Tally({ state, size = "sm" }: { state: OnAirState; size?: "sm" | "lg" }) {
-  const className = "tally" + (state === "live" ? " tally--live" : state === "standby" ? " tally--standby" : "") + (size === "lg" ? " tally--lg" : "");
-  return <span className={className} aria-hidden />;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  adjacentInsightsTab,
   buildActivityCells,
   formatInsightNumber,
   voiceEvidenceLevelLabel,
@@ -25,14 +24,6 @@ test("activity projection covers 91 days and preserves real counts", () => {
 test("voice profile remaining words never becomes negative", () => {
   assert.equal(voiceProfileRemainingWords(500, 2_000), 1_500);
   assert.equal(voiceProfileRemainingWords(2_100, 2_000), 0);
-});
-
-test("tab keyboard navigation follows the WAI-ARIA tab order", () => {
-  assert.equal(adjacentInsightsTab("voice", "ArrowLeft"), "usage");
-  assert.equal(adjacentInsightsTab("usage", "ArrowRight"), "voice");
-  assert.equal(adjacentInsightsTab("voice", "Home"), "usage");
-  assert.equal(adjacentInsightsTab("usage", "End"), "voice");
-  assert.equal(adjacentInsightsTab("usage", "Enter"), "usage");
 });
 
 test("voice profile progress is bounded and handles an empty threshold", () => {

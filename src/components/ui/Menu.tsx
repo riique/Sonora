@@ -1,20 +1,18 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 
 export type MenuAction = {
   label: string;
   onSelect: () => void;
-  icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
   hidden?: boolean;
 };
 
 /**
- * Overflow menu: one quiet "…" trigger instead of a row of icon buttons.
- * Arrow keys move between items, Escape returns focus to the trigger.
+ * Overflow menu behind a "Mais" button. Arrow keys move between items and
+ * Escape returns focus to the button.
  */
-export function Menu({ label, actions, trigger, align = "right" }: { label: string; actions: MenuAction[]; trigger?: ReactNode; align?: "left" | "right" }) {
+export function Menu({ label, actions, variant = "", side = "bottom" }: { label: string; actions: MenuAction[]; variant?: "" | "btn-quiet"; side?: "top" | "bottom" }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
@@ -38,20 +36,19 @@ export function Menu({ label, actions, trigger, align = "right" }: { label: stri
       <button
         ref={button}
         type="button"
-        className={trigger ? "inline-flex" : "icon-button"}
+        className={"btn " + variant}
         onClick={() => setOpen((current) => !current)}
         aria-label={label}
-        title={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
       >
-        {trigger ?? <MoreHorizontal className="h-4 w-4" aria-hidden />}
+        Mais
       </button>
       {open && (
         <div
           id={id}
-          className={"menu-panel animate-fade-in " + (align === "left" ? "left-0 right-auto" : "")}
+          className={"menu " + (side === "top" ? "bottom-[calc(100%+4px)]" : "top-[calc(100%+4px)]")}
           role="menu"
           onKeyDown={(event) => {
             const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
@@ -71,18 +68,18 @@ export function Menu({ label, actions, trigger, align = "right" }: { label: stri
         >
           {visible.map((action, index) => (
             <div key={action.label}>
-              {action.danger && index > 0 && <div className="mx-2 my-1 h-px bg-line" role="separator" />}
+              {action.danger && index > 0 && <div className="my-1 h-px bg-line" role="separator" />}
               <button
                 type="button"
                 role="menuitem"
                 disabled={action.disabled}
-                className={"menu-item " + (action.danger ? "text-live hover:bg-live-wash focus-visible:bg-live-wash" : "")}
+                className={action.danger ? "danger" : undefined}
                 onClick={() => {
                   setOpen(false);
+                  button.current?.focus();
                   action.onSelect();
                 }}
               >
-                {action.icon && <span className="flex h-4 w-4 items-center justify-center [&>svg]:h-4 [&>svg]:w-4" aria-hidden>{action.icon}</span>}
                 {action.label}
               </button>
             </div>

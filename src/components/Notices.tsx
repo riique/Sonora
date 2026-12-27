@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { BookPlus, RefreshCw, X } from "lucide-react";
 import { Button } from "./ui/Button";
 import {
   installUpdate,
@@ -63,64 +62,34 @@ export function Notices() {
   if (notices.length === 0) return null;
 
   return (
-    <div className="notice-stack" role="region" aria-label="Avisos" aria-live="polite">
+    <div className="notices" role="region" aria-label="Avisos" aria-live="polite">
       {notices.map((notice) => (
-        <article key={notice.id} className="notice animate-fade-in">
-          <span className="notice-icon" aria-hidden>
-            {notice.kind === "update" ? <RefreshCw className="h-3.5 w-3.5" /> : <BookPlus className="h-3.5 w-3.5" />}
-          </span>
-          <div className="min-w-0 flex-1">
+        <article key={notice.id} className="notice">
+          {notice.kind === "update" ? (
+            <>
+              <h2 className="font-semibold">Sonora {notice.info.available} está pronta</h2>
+              <p className="text-muted">Reinicie agora ou deixe para a próxima vez que abrir.</p>
+            </>
+          ) : (
+            <>
+              <h2 className="font-semibold">Adicionar “{notice.event.after}” ao vocabulário?</h2>
+              <p className="text-muted">Você corrigiu “{notice.event.before}” {notice.event.count} vezes.</p>
+            </>
+          )}
+          {error?.id === notice.id && <p className="mt-1 text-red" role="alert">{error.message}</p>}
+          <div className="mt-4 flex gap-2">
             {notice.kind === "update" ? (
-              <>
-                <h2 className="text-[13px] font-medium text-ink">
-                  Sonora {notice.info.available} está pronta
-                </h2>
-                <p className="mt-0.5 text-[12.5px] leading-5 text-muted">
-                  Reinicie para atualizar agora ou deixe para a próxima vez que abrir o app.
-                </p>
-              </>
+              <Button variant="primary" disabled={busy === notice.id} onClick={() => run(notice.id, installUpdate)}>
+                {busy === notice.id ? "Reiniciando…" : "Reiniciar"}
+              </Button>
             ) : (
               <>
-                <h2 className="text-[13px] font-medium text-ink">
-                  Adicionar <span className="font-semibold">{notice.event.after}</span> ao vocabulário?
-                </h2>
-                <p className="mt-0.5 text-[12.5px] leading-5 text-muted">
-                  Você trocou “{notice.event.before}” por “{notice.event.after}” {notice.event.count} vezes. O Sonora passa a
-                  escrever assim sozinho.
-                </p>
+                <Button variant="primary" disabled={busy === notice.id} onClick={() => run(notice.id, () => resolveVocabularySuggestion(notice.event.id, true))}>Adicionar</Button>
+                <Button variant="ghost" disabled={busy === notice.id} onClick={() => run(notice.id, () => resolveVocabularySuggestion(notice.event.id, false))}>Não sugerir</Button>
               </>
             )}
-            {error?.id === notice.id && <p className="mt-1.5 text-[12px] text-live" role="alert">{error.message}</p>}
-            <div className="mt-3 flex gap-2">
-              {notice.kind === "update" ? (
-                <Button size="sm" variant="primary" disabled={busy === notice.id} onClick={() => run(notice.id, installUpdate)}>
-                  {busy === notice.id ? "Reiniciando…" : "Reiniciar agora"}
-                </Button>
-              ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={busy === notice.id}
-                    onClick={() => run(notice.id, () => resolveVocabularySuggestion(notice.event.id, true))}
-                  >
-                    Adicionar
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy === notice.id}
-                    onClick={() => run(notice.id, () => resolveVocabularySuggestion(notice.event.id, false))}
-                  >
-                    Não sugerir de novo
-                  </Button>
-                </>
-              )}
-            </div>
+            <Button variant="quiet" onClick={() => dismiss(notice.id)}>Depois</Button>
           </div>
-          <button type="button" className="notice-close" aria-label="Fechar aviso" onClick={() => dismiss(notice.id)}>
-            <X className="h-3.5 w-3.5" aria-hidden />
-          </button>
         </article>
       ))}
     </div>

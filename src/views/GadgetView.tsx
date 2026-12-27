@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Mic, MicOff, RefreshCw, Square, X } from "lucide-react";
+import { Check, Square, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import {
   acknowledgeGadgetRendered,
@@ -20,7 +20,6 @@ import {
 import {
   GADGET_STATES,
   restState,
-  showsProcessingLabel,
   stateAfterTimeout,
   type GadgetState,
 } from "../gadget/machine";
@@ -28,6 +27,7 @@ import {
   belongsToRecordingSession,
   shouldApplyRecordingStatus,
 } from "../recording/status";
+import { formatClock, useElapsed } from "../recording/useOnAir";
 
 const BAR_COUNT = 18;
 const WAVE_WEIGHTS = [
@@ -36,17 +36,18 @@ const WAVE_WEIGHTS = [
 ];
 
 function shortcutLabel(value: string): string {
-  return value.replace("CommandOrControl", "Ctrl").replace("Control", "Ctrl").split("+").join(" + ");
+  return value.replace("CommandOrControl", "Ctrl").replace("Control", "Ctrl").split("+").join(" ");
 }
 
 export function GadgetApp() {
   const [state, setState] = useState<GadgetState>("hidden");
   const [visibilityMode, setVisibilityMode] = useState<WidgetVisibilityMode>("auto");
   const [audioLevel, setAudioLevel] = useState(0);
-  const [shortcut, setShortcut] = useState("Ctrl + B");
+  const [shortcut, setShortcut] = useState("Ctrl B");
   const [failure, setFailure] = useState<{ id: string; message: string; canRetry: boolean } | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [progressMessage, setProgressMessage] = useState<string | null>(null);
+  const elapsed = useElapsed(state === "recording" ? "live" : "off");
   const pillRef = useRef<HTMLDivElement>(null);
   const operationRef = useRef(0);
   const stateRef = useRef<GadgetState>("hidden");
@@ -301,7 +302,7 @@ export function GadgetApp() {
   const retry = async () => {
     if (!failure?.canRetry || retrying) return;
     setRetrying(true);
-    transition("processing_long");
+    transition("processing");
     try {
       await retryTranscription(failure.id);
     } catch (error) {
@@ -331,11 +332,13 @@ export function GadgetApp() {
           state={state}
           level={audioLevel}
           shortcut={shortcut}
+          elapsed={elapsed}
           failure={failure}
           retrying={retrying}
           progressMessage={progressMessage}
           onToggle={() => void startOrStop()}
           onCancel={() => void cancel()}
+          onDismiss={() => { void cancel(); transitionToRest(); }}
           onRetry={() => void retry()}
         />
       </div>
@@ -347,80 +350,72 @@ interface GadgetPillProps {
   state: Exclude<GadgetState, "hidden">;
   level: number;
   shortcut: string;
+  elapsed: number;
   failure: { id: string; message: string; canRetry: boolean } | null;
   retrying: boolean;
   progressMessage: string | null;
   onToggle: () => void;
   onCancel: () => void;
+  onDismiss: () => void;
   onRetry: () => void;
 }
 
-function GadgetPill({ state, level, shortcut, failure, retrying, progressMessage, onToggle, onCancel, onRetry }: GadgetPillProps) {
+function GadgetPill({ state, level, shortcut, elapsed, failure, retrying, progressMessage, onToggle, onCancel, onDismiss, onRetry }: GadgetPillProps) {
   if (state === "idle") {
     return <button type="button" onClick={onToggle} className="sonora-bar sonora-bar--idle" aria-label={`Iniciar ditado. ${shortcut}`}><MiniWave /></button>;
   }
   if (state === "hover") {
     return (
       <button type="button" onClick={onToggle} className="sonora-bar sonora-bar--hover" aria-label={`Iniciar ditado. ${shortcut}`}>
-        <MiniWave /><Mic className="h-[15px] w-[15px]" aria-hidden /><span className="sonora-bar__shortcut">{shortcut}</span>
+        <MiniWave /><span>Ditar</span><span className="sonora-bar__shortcut">{shortcut}</span>
       </button>
     );
   }
   if (state === "recording") {
     return (
       <div className="sonora-bar sonora-bar--recording" role="status">
-        <BarButton label="Cancelar e descartar" onClick={onCancel}><X className="h-[17px] w-[17px]" strokeWidth={2} /></BarButton>
+        <BarButton label="Cancelar e descartar" onClick={onCancel}><X aria-hidden /></BarButton>
         <Waveform level={level} />
-        <BarButton label="Parar e transcrever" onClick={onToggle} primary><Square className="h-[11px] w-[11px] fill-current" strokeWidth={1.5} /></BarButton>
+        <span className="sonora-bar__clock" aria-hidden>{formatClock(elapsed)}</span>
+        <BarButton label="Parar e transcrever" onClick={onToggle} primary><Square className="fill-current" style={{ width: 9, height: 9 }} strokeWidth={0} aria-hidden /></BarButton>
       </div>
     );
   }
   if (state === "processing" || state === "processing_long") {
+    const text = retrying ? "Tentando de novo…" : progressMessage || "Transcrevendo…";
     return (
-      <div className={`sonora-bar ${state === "processing" ? "sonora-bar--processing" : "sonora-bar--processing-long"}`} role="status">
-        <ProcessingDots /><BarButton label="Cancelar processamento" onClick={onCancel}><X className="h-4 w-4" /></BarButton>
-        {showsProcessingLabel(state) && <span className="sonora-bar__status">{retrying ? "Tentando novamente…" : progressMessage || "Transcrevendo…"}</span>}
+      <div className={`sonora-bar sonora-bar--${state}`} role="status" title={text}>
+        <span className="sonora-bar__text">{text}</span>
+        <BarButton label="Cancelar processamento" onClick={onCancel}><X aria-hidden /></BarButton>
       </div>
     );
   }
   if (state === "success") {
-    return <div className="sonora-bar sonora-bar--success" role="status" aria-label="Texto disponível"><Check className="h-[17px] w-[17px]" strokeWidth={2.2} aria-hidden /></div>;
+    return <div className="sonora-bar sonora-bar--success" role="status" aria-label="Texto disponível"><Check strokeWidth={2.2} aria-hidden /></div>;
   }
   if (state === "no_speech") {
-    return <div className="sonora-bar sonora-bar--no-speech" role="status" aria-live="polite"><MicOff className="h-4 w-4 shrink-0" aria-hidden /><span>Nenhuma voz encontrada</span></div>;
+    return <div className="sonora-bar sonora-bar--no_speech" role="status" aria-live="polite">Nenhuma voz encontrada</div>;
   }
   if (state === "error") {
     return (
       <div className="sonora-bar sonora-bar--error" role="alert" title={failure?.message}>
-        <AlertCircle className="h-4 w-4 shrink-0 text-[#ffaaa3]" aria-hidden />
-        <span className="sonora-bar__error-text">{failure?.message || "Não foi possível concluir"}</span>
-        {failure?.canRetry ? (
-          <button type="button" onClick={onRetry} disabled={retrying} className="sonora-bar__retry" aria-label="Tentar transcrever o áudio salvo novamente">
-            <RefreshCw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} aria-hidden /><span>Tentar novamente</span>
-          </button>
-        ) : (
-          <button type="button" onClick={onCancel} className="sonora-bar__dismiss" aria-label="Dispensar erro"><X className="h-3.5 w-3.5" aria-hidden /></button>
+        <span className="sonora-bar__text">{failure?.message || "Não foi possível concluir"}</span>
+        {failure?.canRetry && (
+          <button type="button" onClick={onRetry} disabled={retrying} className="sonora-bar__retry" aria-label="Tentar transcrever o áudio salvo novamente">Tentar de novo</button>
         )}
+        <BarButton label="Dispensar aviso" onClick={onDismiss}><X aria-hidden /></BarButton>
       </div>
     );
   }
-  return <div className="sonora-bar sonora-bar--activity" role="status"><ActivityMark settled={state === "stopping"} /></div>;
+  return <div className="sonora-bar sonora-bar--activity" role="status"><MiniWave active={state !== "stopping"} /></div>;
 }
 
 function BarButton({ label, onClick, primary = false, children }: { label: string; onClick: () => void; primary?: boolean; children: React.ReactNode }) {
   return <button type="button" onClick={onClick} className={`sonora-bar__control ${primary ? "sonora-bar__control--primary" : ""}`} aria-label={label}>{children}</button>;
 }
 
-function ActivityMark({ settled = false }: { settled?: boolean }) {
-  return <span className={`activity-mark ${settled ? "activity-mark--settled" : ""}`} aria-hidden><span /><span /><span /></span>;
-}
-
-function ProcessingDots() {
-  return <span className="processing-dots" aria-hidden><span /><span /><span /></span>;
-}
-
-function MiniWave() {
-  return <span className="mini-wave" aria-hidden>{[5, 10, 15, 9, 5].map((height, index) => <span key={index} style={{ height }} />)}</span>;
+function MiniWave({ active = false }: { active?: boolean }) {
+  return <span className={`mini-wave ${active ? "mini-wave--active" : ""}`} aria-hidden>{[4, 8, 12, 8, 4].map((height, index) => <span key={index} style={{ height }} />)}</span>;
 }
 
 function Waveform({ level }: { level: number }) {
@@ -445,10 +440,9 @@ function Waveform({ level }: { level: number }) {
       Array.from(containerRef.current?.children ?? []).forEach((child, index) => {
         const weight = WAVE_WEIGHTS[index] ?? 0.3;
         const organic = envelope > 0 && !reduceMotion ? 0.92 + Math.sin(phase + index * 0.73) * 0.09 : 1;
-        const height = 3 + envelope * 25 * weight * organic;
+        const height = 3 + envelope * 17 * weight * organic;
         const bar = child as HTMLElement;
-        bar.style.height = `${Math.max(3, Math.min(28, height))}px`;
-        bar.style.opacity = `${0.42 + envelope * 0.58}`;
+        bar.style.height = `${Math.max(3, Math.min(20, height))}px`;
       });
       frame = requestAnimationFrame(tick);
     };
@@ -463,17 +457,23 @@ function Waveform({ level }: { level: number }) {
 export function GadgetPreviewApp() {
   const [level, setLevel] = useState(0.66);
   const states: Array<Exclude<GadgetState, "hidden">> = ["idle", "hover", "initializing", "recording", "processing", "processing_long", "success", "no_speech", "error"];
+  const noop = () => undefined;
   return (
     <main className="gadget-preview">
-      <header><h1>Sonora Bar — visual QA</h1><label>RMS<input type="range" min="0" max="1" step="0.01" value={level} onChange={(event) => setLevel(Number(event.target.value))} /></label></header>
+      <header className="flex items-center justify-between">
+        <h1 className="text-[20px] font-semibold leading-7">Barra de ditado</h1>
+        <label className="flex items-center gap-2">Nível<input type="range" min="0" max="1" step="0.01" value={level} onChange={(event) => setLevel(Number(event.target.value))} /></label>
+      </header>
       <div className="gadget-preview__grid">
-        {states.map((previewState) => (
-          <figure key={previewState}>
-            <div className="gadget-preview__stage">
-              <GadgetPill state={previewState} level={level} shortcut="Ctrl + B" failure={{ id: "preview", message: "Falha na transcrição", canRetry: true }} retrying={false} progressMessage={previewState === "processing_long" ? "Modelo indisponível · usando Whisper" : null} onToggle={() => undefined} onCancel={() => undefined} onRetry={() => undefined} />
-            </div>
-            <figcaption>{previewState}</figcaption>
-          </figure>
+        {["#f3f3f3", "#262626"].map((background) => (
+          <div key={background} style={{ background, color: background === "#262626" ? "#b5b5b5" : "#555" }}>
+            {states.map((previewState) => (
+              <div key={previewState} className="gadget-preview__row">
+                <span>{previewState}</span>
+                <span className="flex"><GadgetPill state={previewState} level={level} shortcut="Ctrl B" elapsed={12_000} failure={{ id: "preview", message: "Falha na transcrição", canRetry: true }} retrying={false} progressMessage={previewState === "processing_long" ? "ElevenLabs indisponível · usando OpenRouter" : null} onToggle={noop} onCancel={noop} onDismiss={noop} onRetry={noop} /></span>
+              </div>
+            ))}
+          </div>
         ))}
       </div>
     </main>

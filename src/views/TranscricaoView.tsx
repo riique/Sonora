@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, FileAudio, Loader2, Upload } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Button } from "../components/ui/Button";
+import { ErrorState } from "../components/ui/Surface";
 import { cancelRecording, transcribeFile } from "../lib/tauri";
 
 type Status = "idle" | "transcribing" | "done" | "error";
@@ -13,8 +13,8 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-/** File transcription panel, opened from Histórico. Uses the active pipeline and never pastes. */
-export function TranscricaoView() {
+/** File transcription panel, opened from Ditados. Uses the active pipeline and never pastes. */
+export function TranscricaoView({ onClose }: { onClose?: () => void } = {}) {
   const busy = useRef(false);
   const [filePath, setFilePath] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -87,50 +87,39 @@ export function TranscricaoView() {
   const transcribing = status === "transcribing";
 
   return (
-    <section aria-labelledby="upload-title" className="space-y-4">
-      <button
-        type="button"
-        disabled={transcribing}
-        onClick={handleBrowse}
-        className={
-          "flex min-h-[148px] w-full flex-col items-center justify-center rounded-[12px] border border-dashed px-8 py-8 text-center transition-colors duration-150 disabled:cursor-not-allowed " +
-          (dragging ? "border-ink bg-fill" : "border-line-strong bg-raised hover:border-faint hover:bg-fill/40")
-        }
-        aria-describedby="upload-formats"
-      >
-        {filePath ? <FileAudio className="h-5 w-5 text-ink" aria-hidden /> : <Upload className="h-5 w-5 text-muted" aria-hidden />}
-        <span id="upload-title" className="mt-3 text-[13.5px] font-medium text-ink">
-          {filePath ? baseName(filePath) : "Arraste um arquivo de áudio ou clique para escolher"}
-        </span>
-        <span id="upload-formats" className="mt-1 text-[12px] text-muted">
-          {filePath ? "Clique para escolher outro arquivo" : "WAV, MP3, M4A, FLAC, OGG, AAC, WEBM ou MP4 · usa o modo de transcrição ativo"}
-        </span>
-      </button>
-
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {transcribing && <Button variant="ghost" onClick={() => void cancelRecording().catch((e) => setError(String(e)))}>Cancelar transcrição</Button>}
-        <Button variant="primary" disabled={!filePath || transcribing} onClick={handleTranscribe}>
-          {transcribing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
-          {transcribing ? "Transcrevendo…" : "Transcrever arquivo"}
-        </Button>
+    <>
+      <header className="reading-head">
+        <h1 className="font-semibold">Transcrever arquivo</h1>
+        <div className="flex flex-none gap-2">
+          {onClose && !transcribing && <Button onClick={onClose}>Fechar</Button>}
+          {transcribing && <Button onClick={() => void cancelRecording().catch((e) => setError(String(e)))}>Cancelar transcrição</Button>}
+          {filePath && <Button variant="primary" disabled={transcribing} onClick={handleTranscribe}>{transcribing ? "Transcrevendo…" : "Transcrever arquivo"}</Button>}
+        </div>
+      </header>
+      <div className="reading-body flex flex-col gap-4">
+        <button
+          type="button"
+          disabled={transcribing}
+          onClick={handleBrowse}
+          className={
+            "flex min-h-32 w-full max-w-none flex-1 flex-col items-center justify-center rounded-lg border border-dashed px-6 text-center hover:bg-fill disabled:hover:bg-transparent " +
+            (dragging ? "border-ink bg-fill" : "border-muted")
+          }
+          aria-describedby="upload-formats"
+        >
+          <span className="max-w-full wrap-break-word text-[20px] font-semibold leading-7">{filePath ? baseName(filePath) : "Arraste um áudio ou clique para escolher"}</span>
+          <span id="upload-formats" className="text-muted">
+            {filePath ? "Clique para escolher outro" : <>WAV, MP3, M4A, FLAC, OGG, AAC, WEBM ou MP4<br />O resultado entra na lista de ditados e não é colado em lugar nenhum.</>}
+          </span>
+        </button>
+        {error && <ErrorState>{error}</ErrorState>}
+        {status === "done" && (
+          <div>
+            <p className="text-green" role="status">Pronto. O texto já está na lista.</p>
+            <p className="reading-text mt-2">{result}</p>
+          </div>
+        )}
       </div>
-
-      {status === "error" && (
-        <div className="flex items-start gap-2.5 rounded-[9px] bg-live-wash px-4 py-3 text-[13px] text-live" role="alert">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-          <span className="min-w-0 wrap-break-word">{error}</span>
-        </div>
-      )}
-
-      {status === "done" && (
-        <div className="border-y border-line py-5">
-          <p className="flex items-center gap-2 text-[12.5px] font-medium text-cue" role="status">
-            <Check className="h-4 w-4" aria-hidden />
-            Transcrição concluída e salva no histórico
-          </p>
-          <p className="mt-3 max-w-[68ch] whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink">{result}</p>
-        </div>
-      )}
-    </section>
+    </>
   );
 }

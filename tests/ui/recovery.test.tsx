@@ -8,7 +8,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: bridge.open, save: vi.fn() }
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async (callback: (event: unknown) => void) => { bridge.drop = callback; return () => { bridge.drop = undefined; }; } }) }));
 import { InterruptedAudio, useRecoveryAudio } from "../../src/views/RecoveryView";
 import { TranscricaoView } from "../../src/views/TranscricaoView";
-import { InicioView } from "../../src/views/InicioView";
 import { StorageCleanup } from "../../src/views/StorageCleanup";
 let host: HTMLDivElement;
 let root: Root;
@@ -37,18 +36,6 @@ test("file dialog failure becomes visible", async () => {
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-describedby="upload-formats"]')!.click());
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("synthetic dialog failure");
 });
-test("home shows the single transcription route and quick shortcuts", async () => {
-  bridge.invoke.mockImplementation(async (command: string) => ({
-    get_history_page: { items: [], total: 0, total_words: 0 },
-    get_transcription_route: { provider: "assemblyai", model: "assemblyai-stt-3-7", use_custom_model: false, custom_model: "" },
-    get_shortcuts: { toggle: "Control+B", cancel: "Control+Q" },
-    get_recording_status: { phase: "idle", recording: false, revision: 0 },
-  }[command]));
-  await act(async () => root.render(<InicioView onNavigate={() => {}} />));
-  expect(host.querySelectorAll("select")).toHaveLength(0);
-  expect(host.textContent).toContain("AssemblyAI-STT-3.7 via AssemblyAI");
-  expect(host.textContent).toContain("Pronto para ditar");
-});
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 function RecoveryHarness({ onRecovered }: { onRecovered?: () => void }) {
   const recovery = useRecoveryAudio();
@@ -67,7 +54,7 @@ test("interrupted recordings report an empty list", async () => {
   expect(host.querySelector('[data-testid="count"]')?.textContent).toBe("0");
   expect(host.textContent).toContain("Nenhuma gravação pendente.");
 });
-test("interrupted recordings can be retranscribed from the history menu panel", async () => {
+test("interrupted recordings can be retranscribed from the list menu panel", async () => {
   let pending = [{ id: "recovery-synthetic", bytes: 2 * 1048576 }];
   bridge.invoke.mockImplementation(async (name: string) => {
     if (name === "list_recovery_audio") return pending;
@@ -77,7 +64,7 @@ test("interrupted recordings can be retranscribed from the history menu panel", 
   const recovered = vi.fn();
   await act(async () => root.render(<RecoveryHarness onRecovered={recovered} />));
   expect(host.textContent).toContain("1 gravação interrompida");
-  await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Retranscrever")!.click());
+  await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Transcrever")!.click());
   expect(recovered).toHaveBeenCalled();
   expect(bridge.invoke.mock.calls.some(([name]) => name === "retry_recovery_audio")).toBe(true);
 });
@@ -104,14 +91,4 @@ test("cleanup lists what goes away and deletes only after confirmation", async (
   await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Apagar 3 GB")!.click());
   expect(bridge.invoke.mock.calls.filter(([name]) => name === "reclaim_space")).toHaveLength(1);
   expect(host.textContent).toContain("3 GB liberados");
-});
-test("home warns when another program owns the dictation shortcut", async () => {
-  bridge.invoke.mockImplementation(async (command: string) => ({
-    get_history_page: { items: [], total: 0, total_words: 0 },
-    get_transcription_route: { provider: "assemblyai", model: "assemblyai-stt-3-7", use_custom_model: false, custom_model: "" },
-    get_shortcuts: { toggle: "Control+B", cancel: "Control+Q" },
-    get_shortcut_errors: ["Control+B"],
-  }[command]));
-  await act(async () => root.render(<InicioView onNavigate={() => {}} />));
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Ctrl + B está em uso por outro programa");
 });

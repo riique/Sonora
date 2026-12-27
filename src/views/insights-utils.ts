@@ -1,5 +1,3 @@
-export type InsightsTab = "usage" | "voice";
-
 export type ActivityPoint = {
   day: string;
   sessions: number;
@@ -19,12 +17,6 @@ export function buildActivityCells(activity: ActivityPoint[], now = new Date()) 
     cells.push({ key, count: counts.get(key) ?? 0 });
   }
   return cells;
-}
-
-export function adjacentInsightsTab(current: InsightsTab, key: string): InsightsTab {
-  if (key === "Home" || key === "ArrowLeft") return "usage";
-  if (key === "End" || key === "ArrowRight") return "voice";
-  return current;
 }
 
 export function voiceProfileProgress(progressWords: number, requiredWords: number) {

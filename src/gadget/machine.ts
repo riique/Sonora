@@ -7,7 +7,6 @@ export type GadgetContent =
   | "idle-actions"
   | "activity"
   | "waveform"
-  | "processing-dots"
   | "processing-label"
   | "success-mark"
   | "no-speech-message"
@@ -41,7 +40,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   idle: {
     visibility: "visible",
-    geometry: { width: 72, height: 52 },
+    geometry: { width: 68, height: 52 },
     content: "idle-mark",
     interaction: "start",
     animation: "settle",
@@ -50,7 +49,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   hover: {
     visibility: "visible",
-    geometry: { width: 142, height: 58 },
+    geometry: { width: 160, height: 52 },
     content: "idle-actions",
     interaction: "start",
     animation: "morph",
@@ -59,7 +58,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   appearing: {
     visibility: "visible",
-    geometry: { width: 72, height: 52 },
+    geometry: { width: 68, height: 52 },
     content: "activity",
     interaction: "passive",
     animation: "reveal",
@@ -68,7 +67,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   initializing: {
     visibility: "visible",
-    geometry: { width: 74, height: 52 },
+    geometry: { width: 68, height: 52 },
     content: "activity",
     interaction: "passive",
     animation: "morph",
@@ -77,7 +76,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   recording: {
     visibility: "visible",
-    geometry: { width: 186, height: 48 },
+    geometry: { width: 204, height: 52 },
     content: "waveform",
     interaction: "recording-controls",
     animation: "reveal",
@@ -86,7 +85,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   stopping: {
     visibility: "visible",
-    geometry: { width: 74, height: 52 },
+    geometry: { width: 68, height: 52 },
     content: "activity",
     interaction: "passive",
     animation: "settle",
@@ -95,25 +94,25 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   processing: {
     visibility: "visible",
-    geometry: { width: 120, height: 52 },
-    content: "processing-dots",
-    interaction: "passive",
-    animation: "morph",
-    timeoutMs: 1800,
-    accessibleLabel: "Processando transcrição",
-  },
-  processing_long: {
-    visibility: "visible",
-    geometry: { width: 202, height: 52 },
+    geometry: { width: 180, height: 52 },
     content: "processing-label",
     interaction: "passive",
     animation: "morph",
     timeoutMs: null,
-    accessibleLabel: "Transcrição ainda em processamento",
+    accessibleLabel: "Processando transcrição",
+  },
+  processing_long: {
+    visibility: "visible",
+    geometry: { width: 336, height: 52 },
+    content: "processing-label",
+    interaction: "passive",
+    animation: "morph",
+    timeoutMs: null,
+    accessibleLabel: "Transcrevendo com a reserva",
   },
   success: {
     visibility: "visible",
-    geometry: { width: 54, height: 52 },
+    geometry: { width: 52, height: 52 },
     content: "success-mark",
     interaction: "passive",
     animation: "feedback",
@@ -122,7 +121,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   no_speech: {
     visibility: "visible",
-    geometry: { width: 254, height: 58 },
+    geometry: { width: 192, height: 52 },
     content: "no-speech-message",
     interaction: "passive",
     animation: "feedback",
@@ -131,7 +130,7 @@ export const GADGET_STATES: Record<GadgetState, GadgetStateDefinition> = {
   },
   error: {
     visibility: "visible",
-    geometry: { width: 326, height: 58 },
+    geometry: { width: 356, height: 52 },
     content: "error-message",
     interaction: "retry",
     animation: "feedback",
@@ -149,12 +148,6 @@ export function stateAfterTimeout(
   mode: WidgetVisibilityMode,
 ): GadgetState | null {
   if (state === "appearing") return "initializing";
-  if (state === "processing") return "processing_long";
   if (state === "success" || state === "error" || state === "no_speech") return restState(mode);
   return null;
-}
-
-/** Compact processing only has room for the activity dots. */
-export function showsProcessingLabel(state: GadgetState): boolean {
-  return state === "processing_long";
 }

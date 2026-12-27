@@ -484,7 +484,7 @@ async fn stop_capture_inner(state: &Arc<AppState>) -> Option<String> {
                 if let Some(app) = state.app_handle.read().as_ref() {
                     let _ = app.emit(
                         "capture-error",
-                        "Falha ao gravar o áudio. O que foi captado está em Histórico › Gravações interrompidas.",
+                        "Falha ao gravar o áudio. O que foi captado está em Ditados › Mais › Gravações interrompidas.",
                     );
                 }
                 return None;
